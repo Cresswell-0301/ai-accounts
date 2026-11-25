@@ -41,3 +41,43 @@ IP changing when you switch networks; the raw IP does not).
   so on a loaded Mac (a scan took 16 s at load average 25+) every viewer queued
   behind it and the site looked down. Now the load only delays how fresh the numbers
   are; Sync now, adding/removing an account and signing in still wait for a fresh scan.
+
+## A Codex account whose sign-in has expired
+
+Codex has no usage endpoint, so the dashboard asks each Codex account once an hour (a tiny
+`codex exec`) and reads the `rate_limits` that come back. When a login has expired the
+probe is refused (HTTP 401) and carries no numbers. The row then:
+
+- **keeps its last good reading** instead of "no data" - found by searching back up to 800
+  probes, not just the newest few - dimmed, and counted in the section's "N behind";
+- explains itself on **hover** over the account name ("Sign-in expired. It is showing its
+  last reading, 2d ago. ...");
+- is left out of the "Use first" suggestion.
+
+Only a refused login counts (401, "sign in again", an expired or revoked token). A one-off
+network failure keeps the last reading but does not mark the row.
+
+**To fix it:** click the sign-in icon on that row and sign in as that account in the page
+that opens, then click the section's sync icon to take a reading now (otherwise the next
+hourly probe does). The page reports "signed in" only once the new credential has actually
+been written - not merely because the old one is still on disk.
+
+## The "Free reset" column
+
+Anthropic's **"Reset for free"** (a one-time limit refill, offered through 22 Oct 2026) is
+shown only on claude.ai > Settings > Usage > "Limit resets". It is not in Claude Code and
+not in the usage API this dashboard reads, and claude.ai refuses non-browser clients. So the
+column shows a status the dashboard has **saved** per account (`.free-reset.json`,
+gitignored): **Yes** (with "until 22 Oct"), **No**, or **?** (not checked yet).
+
+- **Fill it:** sign in to claude.ai as the account in a normal Arc window (private windows
+  are not scriptable), then run `bin/ai-free-reset-check`. It works out which dashboard
+  account is signed in, reads the "Limit resets" text (read-only: one new tab, closed
+  afterwards, nothing clicked) and saves Yes / No. It saves only a clearly recognised
+  answer for exactly one matching account. `--dry-run` reads without saving.
+- **Or set it by hand:** click the pill on the host Mac to cycle ? > Yes > No. Like every
+  control, this works only from `127.0.0.1`; viewers on the WiFi see the status but cannot
+  change it.
+- A **No** never changes back (a reset is one-time). A **Yes** shows the card's own expiry
+  ("expires Oct 23"), names the kind of reset in its tooltip (a **Full reset** or a **5-hour
+  reset** - an account can hold one of each), and turns to "Expired" the day after that date.

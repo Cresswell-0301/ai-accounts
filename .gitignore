@@ -24,3 +24,9 @@ __pycache__/
 /.suggest-exclude.json
 /tls/
 *.pem
+/.free-reset.json
+/.free-reset.json.tmp
+/.order.json
+/.order.json.tmp
+/.groups.json
+/.groups.json.tmp

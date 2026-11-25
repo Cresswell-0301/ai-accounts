@@ -6,7 +6,7 @@ per-directory labels. This runs it once per profile dir with the env var pinned
 to that dir, so the directory name supplies the account attribution the usage
 records themselves never carry.
 """
-import argparse, base64, concurrent.futures as cf, json, os, shutil, subprocess, sys
+import argparse, base64, concurrent.futures as cf, json, os, re, shutil, subprocess, sys
 
 # Overridable so the tool can be exercised against a scratch tree without
 # touching the real profiles.
@@ -57,6 +57,9 @@ def identity(tool, d):
     return claude_identity(d) if tool == "claude" else codex_identity(d)
 
 
+DEFAULT_SLOT_NAMES = {"cresswell.nexxatech@gmail.com": "Cresswell"}
+
+
 def discover(include_legacy, include_excluded):
     """Yield (label, tool, dir, email, skip_reason)."""
     out = []
@@ -80,7 +83,8 @@ def discover(include_legacy, include_excluded):
             who = claude_identity(legacy)
             known = {r[3] for r in out if r[1] == "claude" and r[3]}
             if who and who not in known:
-                out.append(["project", "claude", legacy, who, None])
+                # a friendly name for a known account; any other account keeps "project"
+                out.append([DEFAULT_SLOT_NAMES.get(who, "project"), "claude", legacy, who, None])
             elif include_legacy:
                 out.append(["legacy", "claude", legacy, who, None])
         if include_legacy:
@@ -185,7 +189,7 @@ HTML = """<!doctype html>
 body{margin:0;background:var(--bg);color:var(--ink);
 font:14px/1.5 ui-sans-serif,-apple-system,"SF Pro Text",system-ui,sans-serif;
 -webkit-font-smoothing:antialiased}
-.wrap{max-width:1040px;margin:0 auto;padding:40px 24px 80px}
+.wrap{max-width:1600px;margin:0 auto;padding:40px 24px 80px}
 h1{font-size:22px;font-weight:600;margin:0 0 4px;letter-spacing:-.01em}
 .sub{color:var(--mut);font-size:13px}
 .pagehead{display:flex;align-items:flex-start;justify-content:space-between;
@@ -208,6 +212,14 @@ white-space:nowrap}
 td{padding:13px 14px 13px 0;border-bottom:1px solid var(--line);vertical-align:middle}
 tr:last-child td{border-bottom:none}
 th.n,td.n{text-align:right;padding-right:18px}
+th.c,td.c{text-align:center;padding-right:18px}
+.fr{display:inline-block;min-width:46px;padding:2px 10px;border-radius:10px;font-size:11px;font-weight:700;text-align:center;user-select:none}
+.fr-yes{background:#14532d;color:#bbf7d0}
+.fr-no{background:rgba(148,163,184,.18);color:#94a3b8}
+.fr-unk{color:#94a3b8;border:1px dashed #64748b}
+.fr-click{cursor:pointer}
+.fr-click:hover{filter:brightness(1.3)}
+.frsub{display:block;margin-top:3px;font-size:10.5px;color:#86efac;white-space:nowrap}
 .acct{font-weight:600;white-space:nowrap}
 .acct small{display:block;font-weight:400;color:var(--mut);font-size:11.5px}
 .pct{font-weight:600;font-size:15px;white-space:nowrap}
@@ -230,6 +242,17 @@ td.badge-dead{display:inline-block;margin-left:8px;padding:1px 7px;border-radius
 tr.rowpick td{background:rgba(34,197,94,.07)}
 tr.rowfree td{background:rgba(251,191,36,.07)}
 .actcell{text-align:right;white-space:nowrap}
+tr.dragrow{cursor:grab}
+button.icon.armed{background:#ef4444;color:#fff;border-color:#ef4444}
+tr.grouprow td{background:rgba(127,127,127,.12);padding:7px 14px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;font-weight:600;color:var(--mut)}
+.gname{color:var(--ink)}
+.gedit{min-width:0;width:220px;padding:3px 8px;font-size:12px;text-transform:none;letter-spacing:0}
+.gdel{margin-left:10px;border:0;background:none;color:var(--mut);cursor:pointer;font-size:15px;line-height:1;padding:0 4px;min-width:0}
+.gdel:hover{color:#ef4444}
+button[data-grp]{width:28px;height:28px;padding:0;font-size:15px;line-height:1}
+button[data-grp][hidden]{display:none}
+tr.dragging{opacity:.4}
+tr.dragover td{box-shadow:inset 0 2px 0 #22c55e}
 .actbtns{display:inline-flex;align-items:center;gap:6px}
 .inc{margin:0;width:14px;height:14px;min-width:14px;flex:0 0 auto;cursor:pointer;accent-color:#22c55e}
 .rowstale td:not(.acct){opacity:.45}
@@ -292,10 +315,11 @@ color:var(--mut);font-weight:600;margin-bottom:5px}
 <div class="titlegrp"><h2>Claude Code</h2><span class="synctime" id="ccsync"></span><span class="pick" id="ccpick"></span></div>
 <div class="headbtns">
 <button class="icon" data-sync="claude" title="Sync Claude Code" aria-label="Sync Claude Code"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5"/></svg></button>
+<button class="small" data-grp="claude" title="Add a group (e.g. a person)" hidden>\u229e</button>
 <button class="small" data-add="claude" title="Add a Claude Code account">+</button>
 </div></div>
 <div class="scroll"><table>
-<thead><tr><th>Account</th><th class="n">Session Limit</th><th>Renew Time</th>
+<thead><tr><th>Account</th>
 <th class="n">Weekly Limit</th><th>Renew Time</th><th class="n">Weekly Fable</th>
 <th></th></tr></thead>
 <tbody id="cc"></tbody></table></div>
@@ -306,6 +330,7 @@ color:var(--mut);font-weight:600;margin-bottom:5px}
 <div class="titlegrp"><h2>Codex</h2><span class="synctime" id="cxsync"></span><span class="pick" id="cxpick"></span></div>
 <div class="headbtns">
 <button class="icon" data-sync="codex" title="Sync Codex" aria-label="Sync Codex"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 0 1-15.5 6.2L3 16"/><path d="M3 21v-5h5"/><path d="M3 12a9 9 0 0 1 15.5-6.2L21 8"/><path d="M21 3v5h-5"/></svg></button>
+<button class="small" data-grp="codex" title="Add a group (e.g. a person)" hidden>\u229e</button>
 <button class="small" data-add="codex" title="Add a Codex account">+</button>
 </div></div>
 <div class="scroll"><table>
@@ -379,12 +404,12 @@ function rowState(r) {
 function sectionSync(rows) {
   // The OLDEST reading in the section: every row in it is at least this fresh.
   // Showing the newest would hide one account that has quietly gone stale.
-  // A DEAD account (needs re-login) is excluded — it already carries its own
-  // loud "re-sign in needed" badge, so letting its frozen timestamp drag the
+  // A DEAD account (needs re-login) is excluded — its row is already dimmed and
+  // explains itself on hover (deadTitle), so letting its frozen timestamp drag the
   // whole section's clock to "9h ago" would just double-report the same fault
   // and hide how fresh the live accounts actually are.
-  // An account behind for a KNOWN reason (dead / rate-limited / at cap) carries
-  // its own row badge; its frozen timestamp must not drag the section clock, or
+  // An account behind for a KNOWN reason (dead / rate-limited / at cap) is already
+  // marked on its own row; its frozen timestamp must not drag the section clock, or
   // one capped account makes the header read "1d ago" while 6 accounts are live.
   // Exclude the behind ones, COUNT them, and show the oldest of the rest so a
   // genuinely drifting account still surfaces. All behind => newest success.
@@ -529,11 +554,64 @@ function pickChip(pick) {
   return '<span class="pick-safe" title="' + title + '">Use first \u2192 <b>' + pick.row.label + "</b> \u00b7 " + pick.left + "% left" + renew + "</span>";
 }
 
+// ── "Free reset" column ──────────────────────────────────────────────────────
+// Anthropic's one-time limit reset (claude.ai Settings > Usage > "Limit resets" > "Reset for free").
+// The usage API does NOT carry it, so each account's status is SAVED on the host (META.freeReset,
+// ~/.ai-accounts/.free-reset.json) after it has been read from that page once. A reset is one-time:
+// "No" stays "No"; only a "Yes" ever changes (when it is used, or when the offer ends).
+const FREE_RESET_ENDS = "22 Oct";                              // the offer's last day (support article 17007452)
+const FREE_RESET_OVER = Date.parse("2026-10-23T00:00:00+08:00");  // after this a saved "Yes" is no longer true
+const IS_HOST = ["127.0.0.1", "localhost", "[::1]"].indexOf(location.hostname) >= 0;   // controls work on the host only
+
+// The end of the day named by a card's own expiry text ("Oct 23" -> the end of 23 Oct, local time). The card
+// gives no year, so a date months in the past means next year; unreadable text falls back to the offer's end.
+function expiryEnd(text) {
+  const m = /^([A-Za-z]{3})[a-z]* ([0-9]{1,2})/.exec(text || "");
+  const mon = m ? ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"].indexOf(m[1].toLowerCase()) : -1;
+  if (mon < 0) return FREE_RESET_OVER;
+  const now = new Date();
+  let end = new Date(now.getFullYear(), mon, +m[2] + 1);
+  if (end.getTime() < now.getTime() - 60 * 864e5) end = new Date(now.getFullYear() + 1, mon, +m[2] + 1);
+  return end.getTime();
+}
+
+function freeResetCell(r) {
+  const key = accountKey(r);
+  const e = ((META && META.freeReset) || {})[key];
+  let cls = "fr-unk", text = "?", sub = "", tip = "Not checked yet. Open claude.ai > Settings > Usage as this account and read 'Limit resets'.";
+  if (e && e.status === "yes") {
+    const until = e.expires || FREE_RESET_ENDS;
+    const kind = (e.kinds && e.kinds.length) ? e.kinds.join(" + ") : "its free reset";
+    if (Date.now() >= (e.expires ? expiryEnd(e.expires) : FREE_RESET_OVER)) { cls = "fr-no"; text = "Expired"; tip = "It expired on " + until + "."; }
+    else { cls = "fr-yes"; text = "Yes"; sub = '<span class="frsub">' + (e.expires ? "expires " : "until ") + until + "</span>"; tip = "Still has: " + kind + (e.checked ? " (checked " + e.checked + ")" : "") + "."; }
+  } else if (e && e.status === "no") {
+    cls = "fr-no"; text = "No"; tip = "No free reset left" + (e.checked ? " (checked " + e.checked + ")" : "") + ".";
+  }
+  if (IS_HOST) tip += " Click to change: ? > Yes > No.";
+  return '<td class="c"><span class="fr ' + cls + (IS_HOST ? " fr-click" : "") + '" data-frkey="' + key + '" title="' + tip + '">' + text + "</span>" + sub + "</td>";
+}
+
 function incBox(r) {
   const k = accountKey(r);
   const on = !excludedSet().has(k);
   return '<input type="checkbox" class="inc" data-key="' + k + '"' + (on ? " checked" : "") +
     ' title="Include this account in the ' + "\u2018" + "use first" + "\u2019" + ' suggestion" aria-label="Include ' + r.label + ' in suggestion">';
+}
+
+// "4d ago" for an epoch-seconds time.
+function ago(t) {
+  const m = Math.max(0, Math.floor((Date.now() / 1000 - t) / 60));
+  return m < 60 ? m + "m ago" : m < 1440 ? Math.floor(m / 60) + "h ago" : Math.floor(m / 1440) + "d ago";
+}
+
+// A signed-out row is dimmed but carries no text (that was asked for: the badge read as clutter next to the
+// email). The reason lives in a hover note on the account cell instead. Only an EXPLICIT sign-in error counts,
+// never mere age: an account that is just a day behind is not signed out.
+function deadTitle(r) {
+  const L = r.limits || {};
+  if (String(L.error || "").indexOf("re-login") < 0) return "";
+  const last = L.as_of ? "It is showing its last reading, " + ago(L.as_of) + ". " : "It has no reading yet. ";
+  return ' title="Sign-in expired. ' + last + 'Use the sign-in icon on this row to sign in again."';
 }
 
 function relDays(ts) {
@@ -575,7 +653,40 @@ const TRASH = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" ' +
 
 const find = (wins, kind) => (wins || []).find(w => w.kind === kind);
 
+let DRAGGING = false;      // a drag in progress: a re-render would cancel it
+const ITEMS = { cc: [], cx: [] };      // what each table shows, top to bottom: {key, row} or {key, group:true}
+const escH = (t) => String(t == null ? "" : t).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+// A group is a marker in the saved order ("group:<tool>:<id>"): the accounts after it, up to the next
+// marker, belong to it. Accounts that are not in the saved order yet go first (ungrouped), or last when
+// there are no groups, so a new account never lands inside someone's group by accident.
+function withGroups(id, rows, fn, cols) {
+  const o = (META && META.order) || [], names = (META && META.groups) || {};
+  const gk = "group:" + (id === "cc" ? "claude" : "codex") + ":";
+  // Two profiles can hold the same email (a re-added account): both rows must show, so a key maps to a list.
+  const byKey = {}; rows.forEach(r => { (byKey[accountKey(r)] = byKey[accountKey(r)] || []).push(r); });
+  const items = [], seen = {};
+  const push = (k) => {
+    if (k.indexOf(gk) === 0) { if (!seen[k]) { seen[k] = 1; items.push({ key: k, group: true }); } }
+    else if (byKey[k] && !seen[k]) { seen[k] = 1; byKey[k].forEach(r => items.push({ key: k, row: r })); }
+  };
+  const rest = rows.map(accountKey).filter(k => o.indexOf(k) < 0);
+  const hasG = o.some(k => k.indexOf(gk) === 0);
+  if (hasG) rest.forEach(push);
+  o.forEach(push);
+  if (!hasG) rest.forEach(push);
+  ITEMS[id] = items;
+  return items.map(it => {
+    if (!it.group) return fn(it.row);
+    const nm = names[it.key] || "";
+    const ctl = IS_HOST ? '<span class="gname" data-gk="' + it.key + '" title="Click to name this group">' + (escH(nm) || "Name this group") +
+      '</span><button class="gdel" data-gdel="' + it.key + '" title="Remove this group (its accounts stay)" aria-label="Remove group">\u00d7</button>'
+      : '<span class="gname">' + (escH(nm) || "Group") + "</span>";
+    return '<tr class="grouprow"><td colspan="' + cols + '">' + ctl + "</td></tr>";
+  });
+}
+
 function render() {
+  if (DRAGGING) return;
   $("sub").innerHTML = META.live ? '<span class="dot"></span>Live' : "generated " + META.generated;
 
   const staleTag = (r) => {
@@ -601,23 +712,26 @@ function render() {
   };
   const cc = DATA.filter(r => r.tool === "claude");
   const ccPick = recommend(cc);
-  $("cc").innerHTML = cc.length ? cc.map(r => {
+  $("cc").innerHTML = cc.length ? withGroups("cc", cc, r => {
     const wins = (r.limits && r.limits.windows) || [];
     if (!wins.length) {
       const why = (r.limits && r.limits.error) || r.skipped || "no data";
-      return `<tr><td class="acct">${r.label}<small>${r.email || ""}</small></td>
-        <td colspan="5" class="msg">${why}</td>${actions(r)}</tr>`;
+      return `<tr><td class="acct"${deadTitle(r)}>${r.label}<small>${r.email || ""}</small></td>
+        <td colspan="3" class="msg">${why}</td>${actions(r)}</tr>`;
     }
-    const sess = find(wins, "session"), week = find(wins, "weekly_all"),
+    // The usage API now leaves the 5-hour window out entirely when no session is running, so a live
+    // account with no "session" entry is idle, not unknown: show 0% / "no active session", not a dash.
+    // No session columns: Anthropic stopped reporting a 5-hour session window for every account (Nov 2026).
+    // No Free reset column: that one-time offer ended 22-23 Oct; the saved statuses stay in .free-reset.json.
+    const week = find(wins, "weekly_all"),
           fab = wins.find(w => w.kind === "weekly_scoped");
     const st = staleTag(r);
     const isPick = ccPick && r === ccPick.row, fb = isPick && ccPick.mode === "fallback";
     const pick = isPick ? (fb ? '<span class="badge-free">frees up next</span>' : '<span class="badge-pick">use first</span>') : "";
-    return `<tr class="${dimRow(r) ? "rowstale" : ""}${isPick ? (fb ? " rowfree" : " rowpick") : ""}"><td class="acct">${r.label}${pick}<small>${r.email || ""}${st}</small></td>
-      ${cell(sess)}<td class="renew">${rtime(sess, "session")}</td>
+    return `<tr class="${dimRow(r) ? "rowstale" : ""}${isPick ? (fb ? " rowfree" : " rowpick") : ""}"><td class="acct"${deadTitle(r)}>${r.label}${pick}<small>${r.email || ""}${st}</small></td>
       ${cell(week)}<td class="renew">${rtime(week, "weekly")}</td>
       ${cell(fab)}${actions(r)}</tr>`;
-  }).join("") : '<tr><td colspan="6" class="empty">No Claude accounts configured.</td></tr>';
+  }, 5).join("") : '<tr><td colspan="5" class="empty">No Claude accounts configured.</td></tr>';
 
   $("ccsync").textContent = sectionSync(cc);
   $("ccpick").innerHTML = pickChip(ccPick);
@@ -625,12 +739,12 @@ function render() {
   const cxPick = recommend(cx);
   $("cxsync").textContent = sectionSync(cx);
   $("cxpick").innerHTML = pickChip(cxPick);
-  $("cx").innerHTML = cx.length ? cx.map(r => {
+  $("cx").innerHTML = cx.length ? withGroups("cx", cx, r => {
     const wins = (r.limits && r.limits.windows) || [];
     const plan = r.plan || (r.limits && r.limits.plan) || "";
     const isPick = cxPick && r === cxPick.row, fb = isPick && cxPick.mode === "fallback";
     const pick = isPick ? (fb ? '<span class="badge-free">frees up next</span>' : '<span class="badge-pick">use first</span>') : "";
-    const head = `<td class="acct">${r.label}<small>${r.email || ""}${plan ? " \u00b7 " + plan : ""}</small></td>`;
+    const head = `<td class="acct"${deadTitle(r)}>${r.label}<small>${r.email || ""}${plan ? " \u00b7 " + plan : ""}</small></td>`;
     if (!wins.length) {
       const why = (r.limits && r.limits.error) || r.skipped || "no data";
       return `<tr>${head}<td colspan="2" class="msg">${why}</td>${actions(r)}</tr>`;
@@ -641,16 +755,118 @@ function render() {
           x.label + " " + Math.round(x.pct) + "%").join(" \u00b7 ") + "</div>"
       : "";
     const st = staleTag(r);
-    const head2 = `<td class="acct">${r.label}${pick}<small>${r.email || ""}${plan ? " \u00b7 " + plan : ""}${st}</small></td>`;
+    const head2 = `<td class="acct"${deadTitle(r)}>${r.label}${pick}<small>${r.email || ""}${plan ? " \u00b7 " + plan : ""}${st}</small></td>`;
     return `<tr class="${dimRow(r) ? "rowstale" : ""}${isPick ? (fb ? " rowfree" : " rowpick") : ""}">${head2}${cell(w)}
       <td class="renew"><b>${when(w.resets, w.inferred)}</b>${relDays(w.resets)}${extra}</td>
       ${actions(r)}</tr>`;
-  }).join("") : '<tr><td colspan="4" class="empty">No Codex accounts configured.</td></tr>';
+  }, 4).join("") : '<tr><td colspan="4" class="empty">No Codex accounts configured.</td></tr>';
 
   wireRows();
 }
 
+async function saveOrder(order) {
+  META.order = order;
+  try { await post("/api/order", { keys: order }); } catch (x) {}
+}
+
+function wireDrag(tbodyId) {
+  // Sortable on the host Mac only (a viewer's order would be saved for everyone).
+  if (!IS_HOST) return;
+  const items = ITEMS[tbodyId];
+  const trs = [...$(tbodyId).querySelectorAll("tr")];
+  if (trs.length !== items.length || items.length < 2) return;
+  let from = -1;
+  const clear = () => trs.forEach(t => t.classList.remove("dragover"));
+  trs.forEach((tr, i) => {
+    tr.draggable = true; tr.classList.add("dragrow");
+    tr.ondragstart = (e) => {
+      if (e.target.closest && e.target.closest("input, button")) { e.preventDefault(); return; }
+      from = i; DRAGGING = true; e.dataTransfer.effectAllowed = "move";
+      try { e.dataTransfer.setData("text/plain", items[i].key); } catch (x) {}
+      tr.classList.add("dragging");
+    };
+    tr.ondragover = (e) => {
+      if (from < 0) return; e.preventDefault(); clear();
+      const ok = items[from].group ? items[i].group && i !== from : i !== from;   // a group moves only onto another group
+      if (ok) tr.classList.add("dragover");
+    };
+    tr.ondrop = async (e) => {
+      e.preventDefault();
+      if (from < 0 || i === from) return;
+      let keys = items.map(x => x.key);
+      if (items[from].group) {
+        if (!items[i].group) return;
+        let end = from + 1; while (end < items.length && !items[end].group) end++;   // a group moves with its accounts
+        const block = keys.splice(from, end - from);
+        let at = keys.indexOf(items[i].key);
+        if (from < i) { at++; while (at < keys.length && keys[at].indexOf("group:") !== 0) at++; }   // down: after the target group's accounts; up: above its header
+        keys.splice(at, 0, ...block);
+      } else {
+        const moved = keys.splice(from, 1)[0];
+        const at = keys.indexOf(items[i].key);
+        keys.splice(items[i].group ? at + 1 : (from < i ? at + 1 : at), 0, moved);   // onto a group header = first in that group
+      }
+      const other = ITEMS[tbodyId === "cc" ? "cx" : "cc"].map(x => x.key);
+      DRAGGING = false; from = -1;
+      await saveOrder(tbodyId === "cc" ? keys.concat(other) : other.concat(keys));
+      render();
+    };
+    tr.ondragend = () => { DRAGGING = false; from = -1; clear(); tr.classList.remove("dragging"); };
+  });
+}
+
+// Rename in place (a browser can block window.prompt, which made the name impossible to change).
+// Enter or clicking away saves, Esc cancels; the page does not refresh under the box meanwhile.
+function editGroupName(el) {
+  if (DRAGGING) return;
+  const gid = el.dataset.gk, cur = (META.groups || {})[gid] || "";
+  const inp = document.createElement("input");
+  inp.className = "gedit"; inp.value = cur; inp.maxLength = 60; inp.placeholder = "Group name";
+  DRAGGING = true;                                    // pauses render()
+  el.replaceWith(inp); inp.focus(); inp.select();
+  let done = false;
+  const finish = async (save) => {
+    if (done) return; done = true; DRAGGING = false;
+    if (save) {
+      try { const r = await post("/api/group-name", { id: gid, name: inp.value }); if (r.groups) META.groups = r.groups; } catch (x) {}
+    }
+    render();
+  };
+  inp.onkeydown = (e) => { if (e.key === "Enter") finish(true); else if (e.key === "Escape") finish(false); };
+  inp.onblur = () => finish(true);
+  inp.ondragstart = (e) => e.stopPropagation();
+}
+
+function wireGroups() {
+  document.querySelectorAll("button[data-grp]").forEach(b => {
+    b.hidden = !IS_HOST;
+    b.onclick = async () => {
+      const tool = b.dataset.grp, id = "group:" + tool + ":" + Math.random().toString(36).slice(2, 8).padEnd(4, "x");
+      const tb = tool === "claude" ? "cc" : "cx";
+      const keys = ITEMS[tb].map(x => x.key).concat(id);        // an empty group at the bottom: drag accounts onto its header
+      const other = ITEMS[tb === "cc" ? "cx" : "cc"].map(x => x.key);
+      await saveOrder(tb === "cc" ? keys.concat(other) : other.concat(keys));
+      render();
+      const el = document.querySelector('.gname[data-gk="' + id + '"]');
+      if (el) editGroupName(el);
+    };
+  });
+  if (!IS_HOST) return;
+  document.querySelectorAll(".gname[data-gk]").forEach(el => {
+    el.onclick = () => editGroupName(el);
+  });
+  document.querySelectorAll("button[data-gdel]").forEach(el => {
+    el.onclick = async () => {
+      const id = el.dataset.gdel;
+      const all = ITEMS.cc.concat(ITEMS.cx).map(x => x.key).filter(k => k !== id);
+      try { const r = await post("/api/group-name", { id: id, name: "" }); if (r.groups) META.groups = r.groups; } catch (x) {}
+      await saveOrder(all); render();
+    };
+  });
+}
+
 function wireRows() {
+  wireDrag("cc"); wireDrag("cx"); wireGroups();
   if (!document.querySelectorAll) return;
   document.querySelectorAll("button[data-tool]").forEach(b => {
     b.onclick = () => signIn(b.dataset.tool, b.dataset.name, b);
@@ -664,16 +880,43 @@ function wireRows() {
   document.querySelectorAll("input.inc").forEach(b => {
     b.onchange = () => { setExcluded(b.dataset.key, !b.checked); render(); };
   });
+  // Free reset: click cycles ? > Yes > No > ? and is saved on the host. Host-only: the server
+  // refuses control POSTs from other machines, so viewers on the WiFi just see the status.
+  document.querySelectorAll(".fr-click").forEach(b => {
+    b.onclick = async () => {
+      const key = b.dataset.frkey;
+      const cur = ((META.freeReset || {})[key] || {}).status || "unknown";
+      const next = cur === "unknown" ? "yes" : cur === "yes" ? "no" : "unknown";
+      const res = await post("/api/free-reset", { key: key, status: next });
+      if (!res.ok) { b.title = "Could not save: " + (res.error || "unknown error"); return; }
+      META.freeReset = res.freeReset || {};
+      render();
+    };
+  });
 }
 
 async function removeAccount(tool, name, btn) {
-  const msg = "Remove " + name + " (" + tool + ")? This deletes its folder, its usage history and, for Claude, its saved credential. You would need to sign in again.";
-  if (!confirm(msg)) return;
+  // Confirm in the page, not with window.confirm: a browser that blocks dialogs makes confirm() return
+  // false silently, so the click did nothing. First click arms the button for 5 s, second click removes.
+  const slot = $("lk-" + tool + "-" + name);
+  if (!btn.dataset.armed) {
+    btn.dataset.armed = "1"; btn.classList.add("armed"); DRAGGING = true;   // hold the 10 s refresh so the armed state stays
+    btn.title = "Click again to remove " + name;
+    if (slot) slot.innerHTML = '<span class="bad">Click the bin again to remove ' + name +
+      ": its folder, usage history and saved sign-in. You would need to sign in again.</span>";
+    setTimeout(() => {
+      if (!btn.dataset.armed) return;
+      delete btn.dataset.armed; btn.classList.remove("armed"); btn.title = "Remove " + name;
+      if (slot) slot.innerHTML = ""; DRAGGING = false;
+    }, 5000);
+    return;
+  }
+  delete btn.dataset.armed; DRAGGING = false;
   btn.disabled = true; btn.title = "removing...";
   const res = await post("/api/remove", {tool, name});
   if (!res.ok) {
-    btn.disabled = false; btn.title = "Remove " + name;
-    alert("Could not remove: " + (res.error || "unknown error"));
+    btn.disabled = false; btn.classList.remove("armed"); btn.title = "Remove " + name;
+    if (slot) slot.innerHTML = '<span class="bad">Could not remove: ' + (res.error || "unknown error") + "</span>";
     return;
   }
   await tick();
@@ -795,19 +1038,21 @@ async function addAccount() {
   }
   const b = $("addbtn"); b.disabled = true;
   const res = await post("/api/add", {tool, name});
-  if (!res.ok) {
+  // Adding an account that is already here means "sign it in again", not an error: go straight to its sign-in.
+  const exists = !res.ok && /already exists/.test(String(res.error || ""));
+  if (!res.ok && !exists) {
     b.disabled = false;
     $("accnote").innerHTML = '<span class="bad">' + res.error + "</span>"; return;
   }
 
-  // One shot: created, now start the sign-in and send them straight to it.
-  $("accnote").innerHTML = '<span class="mut">created ' + name + " - starting sign-in...</span>";
+  // One shot: created (or already there), now start the sign-in and send them straight to it.
+  $("accnote").innerHTML = '<span class="mut">' + (exists ? name + " is already added - signing it in again..." : "created " + name + " - starting sign-in...") + "</span>";
   const lg = await post("/api/login", {tool, name, email});
   b.disabled = false;
   await tick();
 
   if (!lg.url) {
-    $("accnote").innerHTML = '<span class="bad">created, but sign-in did not start: ' +
+    $("accnote").innerHTML = '<span class="bad">' + (exists ? "" : "created, but ") + 'sign-in did not start: ' +
       (lg.error || "no URL") + "</span>";
     return;
   }
@@ -1354,13 +1599,25 @@ def claude_limits(d):
             "account": cached.get("accountUuid")}
 
 
-def codex_limits(d):
-    """Newest rollout wins; scan its token_count events backwards for the last
-    one whose windows are populated (many carry rate_limits with null windows)."""
-    import re
+# Codex has no usage endpoint, so the dashboard probes each account hourly and reads the limits
+# the run recorded in its rollout file. A probe that FAILS (a dead login, a network error) still
+# leaves a rollout - just one with no limits in it - so on a dead login every newer file is empty.
+# Each rollout is parsed once (keyed by its mtime) so the reading can be searched for as far back as
+# it takes without re-reading hundreds of files on every refresh.
+import re as _re
+_codex_file_memo = {}          # rollout path -> (mtime, {"reading": ..., "error": ...})
+CODEX_LOOKBACK_FILES = 800     # about a month of hourly probes; bounds the first scan after a restart
+# What a REJECTED login looks like in a probe's task_complete error. A transient network failure
+# ("workspace routing discovery failed") deliberately does not match: it comes and goes by itself.
+_CODEX_AUTH_FAIL = _re.compile(r"unauthori[sz]ed|\b401\b|sign in again|log ?in again|refresh token|"
+                               r"token.{0,24}(expired|invalid|revoked)|not logged in", _re.I)
+
+
+def _codex_rollouts(d):
+    """[(mtime, path)] of a Codex profile's rollout files, newest first."""
     sess = os.path.join(d, "sessions")
     if not os.path.isdir(sess):
-        return None
+        return []
     files = []
     for root, _dirs, names in os.walk(sess):
         for n in names:
@@ -1371,56 +1628,104 @@ def codex_limits(d):
                 except OSError:
                     pass
     files.sort(reverse=True)
-    pat = re.compile(r'"rate_limits":\{.*?"primary":\{(.*?)\}.*?"secondary":(\{.*?\}|null)')
-    for _mt, fp in files[:6]:
-        try:
-            with open(fp, errors="replace") as fh:
-                lines = fh.readlines()
-        except OSError:
-            continue
-        for line in reversed(lines):
-            if '"rate_limits"' not in line or '"primary":{' not in line:
-                continue
+    return files
+
+
+def _codex_file_info(fp, mt):
+    """What one rollout tells us: the limits it recorded, and the error it ended with. Memoized."""
+    hit = _codex_file_memo.get(fp)
+    if hit and hit[0] == mt:
+        return hit[1]
+    try:
+        with open(fp, errors="replace") as fh:
+            lines = fh.readlines()
+    except OSError:
+        return {"reading": None, "error": None}          # not memoized: try again next time
+    info = {"reading": None, "error": None}
+    for line in reversed(lines):
+        if info["error"] is None and '"task_complete"' in line and '"error"' in line:
             try:
-                obj = json.loads(line)
+                err = ((json.loads(line).get("payload") or {}).get("error") or {})
+                info["error"] = str(err.get("message") or err) if err else None
             except Exception:
-                continue
-            info = (obj.get("payload") or {})
-            rl = info.get("rate_limits") or (info.get("info") or {}).get("rate_limits")
-            if not rl or not rl.get("primary"):
-                continue
-            prim, sec = rl.get("primary") or {}, rl.get("secondary") or {}
-            # window_minutes tells us which window is which: 300 = 5h, 10080 = 7d
-            windows = {}
-            for w in (prim, sec):
-                if not w:
-                    continue
-                mins = w.get("window_minutes")
-                key = "five_hour" if mins and mins <= 600 else "weekly"
-                pct = w.get("used_percent")
-                windows[key] = {"pct": pct,
-                                "left": None if pct is None else max(0.0, 100.0 - pct),
-                                "resets": _iso_epoch(w.get("resets_at"))}
-            creds = rl.get("credits") or {}
-            wins = []
-            for key, label in (("five_hour", "Session (5hr)"), ("weekly", "Weekly (7 day)")):
-                w = windows.get(key)
-                if not w or w.get("pct") is None:
-                    continue
-                wins.append({"label": label, "kind": key, "pct": w["pct"],
-                             "left": w["left"], "resets": w["resets"],
-                             "severity": None, "active": False})
-            if not wins:
-                continue
-            return {
-                "windows": wins,
-                "as_of": _iso_epoch(obj.get("timestamp")) or os.path.getmtime(fp),
-                "plan": rl.get("plan_type"),
-                "credits": (None if not creds.get("has_credits") and creds.get("balance") in (None, "0")
-                            else {"balance": creds.get("balance"),
-                                  "unlimited": bool(creds.get("unlimited"))}),
-                "account": None,
-            }
+                pass
+        if info["reading"] is None and '"rate_limits"' in line and '"primary":{' in line:
+            info["reading"] = _codex_reading_from_line(line, fp)
+        if info["reading"] is not None and info["error"] is not None:
+            break
+    _codex_file_memo[fp] = (mt, info)
+    return info
+
+
+def _codex_reading_from_line(line, fp):
+    try:
+        obj = json.loads(line)
+    except Exception:
+        return None
+    info = (obj.get("payload") or {})
+    rl = info.get("rate_limits") or (info.get("info") or {}).get("rate_limits")
+    if not rl or not rl.get("primary"):
+        return None
+    prim, sec = rl.get("primary") or {}, rl.get("secondary") or {}
+    # window_minutes tells us which window is which: 300 = 5h, 10080 = 7d
+    windows = {}
+    for w in (prim, sec):
+        if not w:
+            continue
+        mins = w.get("window_minutes")
+        key = "five_hour" if mins and mins <= 600 else "weekly"
+        pct = w.get("used_percent")
+        windows[key] = {"pct": pct,
+                        "left": None if pct is None else max(0.0, 100.0 - pct),
+                        "resets": _iso_epoch(w.get("resets_at"))}
+    creds = rl.get("credits") or {}
+    wins = []
+    for key, label in (("five_hour", "Session (5hr)"), ("weekly", "Weekly (7 day)")):
+        w = windows.get(key)
+        if not w or w.get("pct") is None:
+            continue
+        wins.append({"label": label, "kind": key, "pct": w["pct"],
+                     "left": w["left"], "resets": w["resets"],
+                     "severity": None, "active": False})
+    if not wins:
+        return None
+    return {
+        "windows": wins,
+        "as_of": _iso_epoch(obj.get("timestamp")) or os.path.getmtime(fp),
+        "plan": rl.get("plan_type"),
+        "credits": (None if not creds.get("has_credits") and creds.get("balance") in (None, "0")
+                    else {"balance": creds.get("balance"),
+                          "unlimited": bool(creds.get("unlimited"))}),
+        "account": None,
+    }
+
+
+def codex_limits(d):
+    """The newest recorded limits for a Codex profile: the newest rollout that HAS some. Newer rollouts
+    without any (a failed probe) are skipped, not treated as 'no data' - the last good reading is still
+    the best information there is, and as_of says how old it is."""
+    files = _codex_rollouts(d)
+    present = {fp for _mt, fp in files}
+    sess = os.path.join(d, "sessions") + os.sep
+    for k in [k for k in _codex_file_memo if k.startswith(sess) and k not in present]:
+        _codex_file_memo.pop(k, None)                     # a deleted rollout must not linger
+    for mt, fp in files[:CODEX_LOOKBACK_FILES]:
+        reading = _codex_file_info(fp, mt)["reading"]
+        if reading:
+            return reading
+    return None
+
+
+def codex_auth_failure(d):
+    """The error message when the NEWEST probe that left any evidence was rejected for credentials (a dead
+    login: the access token expired and the refresh never succeeded), else None. A probe still being
+    written, or one that only hit a transient error, does not count - it will be tried again within the hour."""
+    for mt, fp in _codex_rollouts(d)[:CODEX_LOOKBACK_FILES]:
+        info = _codex_file_info(fp, mt)
+        if info["reading"]:
+            return None                                   # the latest word is a success
+        if info["error"]:
+            return info["error"] if _CODEX_AUTH_FAIL.search(info["error"]) else None
     return None
 
 
@@ -1572,6 +1877,16 @@ def limits_for(tool, d):
         refused = codex_limit_error(d)
         cands = [x for x in (ok, refused) if x and x.get("windows")]
         lim = max(cands, key=lambda x: x.get("as_of") or 0) if cands else (ok or refused)
+        # A login that Codex REJECTS (expired access token, refresh never succeeded) returns no limits at
+        # all, which used to read as a bare "no data". Say what is wrong instead, and keep whatever the
+        # last good reading was (its as_of dates it). The canonical "re-login" wording is what the page
+        # keys on, so the row is dimmed and counted as behind exactly like a dead Claude account.
+        fail = codex_auth_failure(d)
+        if fail:
+            lim = dict(lim) if lim else {"windows": [], "as_of": None, "plan": codex_plan(d),
+                                        "credits": None, "account": None}
+            lim["live"] = False
+            lim["error"] = "sign-in expired — re-login"
         return infer_reset(lim, tool, d)
     lim = claude_limits(d)
     return infer_reset(lim, tool, d)
@@ -1832,6 +2147,7 @@ def start_login(tool, name, email=None):
         env["CODEX_HOME"] = d
         cmd = [bin_path, "login"]
 
+    before = _cred_fingerprint(tool, d)     # what login_state compares against; see there
     try:
         # stdin stays OPEN: Claude's flow can ask for a code to be pasted, which
         # happens whenever the browser does not finish the handshake itself (for
@@ -1843,7 +2159,8 @@ def start_login(tool, name, email=None):
         return None, str(e)[:60]
 
     ent = {"proc": proc, "url": None, "started": time.time(),
-           "done": False, "error": None, "lines": []}
+           "done": False, "error": None, "lines": [],
+           "before": before}
     _logins[key] = ent
 
     def pump():
@@ -1899,6 +2216,20 @@ def submit_login_code(tool, name, code):
     return True, "code submitted"
 
 
+def _cred_fingerprint(tool, d):
+    """A hash that changes when the account's stored credential is rewritten, None when there is none.
+    Hashed so no token is kept in memory beyond the comparison."""
+    import hashlib
+    try:
+        if tool == "claude":
+            blob = keychain_token(d)
+            return hashlib.sha256(json.dumps(blob, sort_keys=True).encode()).hexdigest() if blob else None
+        with open(os.path.join(d, "auth.json"), "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()
+    except Exception:
+        return None
+
+
 def login_state(tool, name):
     d = os.path.join(ROOT, tool, name)
     key = "%s/%s" % (tool, name)
@@ -1909,6 +2240,14 @@ def login_state(tool, name):
     else:
         who = codex_identity(d)
         signed = os.path.exists(os.path.join(d, "auth.json"))
+    # A RE-sign-in starts with the old (often expired) credential still in place, so "a credential
+    # exists" would report success the moment the flow starts - and again after a flow that failed.
+    # For a login this server started, count it only once the flow finished cleanly or the credential
+    # has changed since it began. (Not "process exited": a CLI that leaves a helper holding its output
+    # open never reports exit, yet its new credential is already there.)
+    if signed and "before" in ent:
+        finished_ok = bool(ent.get("done")) and not ent.get("error")
+        signed = finished_ok or _cred_fingerprint(tool, d) != ent["before"]
     waiting = bool(ent.get("proc") and not ent.get("done"))
     return {"signedIn": signed, "email": who, "url": ent.get("url"),
             "waiting": waiting, "canPasteCode": waiting and bool(ent.get("url")),
@@ -1920,7 +2259,9 @@ def meta_for(a, live=False, ts=None):
     when = datetime.datetime.fromtimestamp(ts) if ts else datetime.datetime.now()
     return {"period": a.period, "since": a.since or "", "until": a.until or "",
             "generated": when.strftime("%H:%M:%S" if live else "%Y-%m-%d %H:%M"),
-            "live": bool(live), "interval": getattr(a, "interval", 60)}
+            "live": bool(live), "interval": getattr(a, "interval", 60),
+            # read on every request, so a status saved by one browser shows in all of them
+            "freeReset": load_free_reset(), "order": load_order(), "groups": load_groups()}
 
 
 def build_html(rows, meta):
@@ -1964,6 +2305,8 @@ def scan(a):
 # local config, never in this file, so nothing sensitive is pushed.
 
 NOTIFY_CONFIG = os.path.join(ROOT, "notify.json")     # {"discord_webhook": "...", "threshold": 90}
+GROUPS_FILE = os.path.join(ROOT, ".groups.json")             # names of the groups (the order file holds where they sit)
+ORDER_FILE = os.path.join(ROOT, ".order.json")               # the row order the user dragged the accounts into
 EXCLUDE_FILE = os.path.join(ROOT, ".suggest-exclude.json")   # accounts opted out of the suggestion
 _notified = set()          # (accountKey, window kind) already alerted while still over the threshold
 _notify_guard = _threading.Lock()
@@ -2001,6 +2344,58 @@ def load_excludes():
         return set()
 
 
+def load_order():
+    try:
+        with open(ORDER_FILE) as fh:
+            v = json.load(fh)
+        return [k for k in v if isinstance(k, str)] if isinstance(v, list) else []
+    except Exception:
+        return []
+
+
+def save_order(keys):
+    keys = [k for k in keys if isinstance(k, str) and 0 < len(k) < 200][:500]
+    try:
+        tmp = ORDER_FILE + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(keys, fh)
+        os.replace(tmp, ORDER_FILE)
+        return keys
+    except Exception:
+        return None
+
+
+GROUP_ID = re.compile(r"^group:(claude|codex):[a-z0-9]{4,12}$")
+
+
+def load_groups():
+    try:
+        with open(GROUPS_FILE) as fh:
+            v = json.load(fh)
+        return {k: n for k, n in v.items() if GROUP_ID.match(k) and isinstance(n, str)} if isinstance(v, dict) else {}
+    except Exception:
+        return {}
+
+
+def set_group_name(gid, name):
+    if not isinstance(gid, str) or not GROUP_ID.match(gid):
+        return None
+    g = load_groups()
+    name = " ".join(str(name or "").split())[:60]
+    if name:
+        g[gid] = name
+    else:
+        g.pop(gid, None)
+    try:
+        tmp = GROUPS_FILE + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(g, fh)
+        os.replace(tmp, GROUPS_FILE)
+        return g
+    except Exception:
+        return None
+
+
 def save_excludes(keys):
     try:
         with open(EXCLUDE_FILE, "w") as fh:
@@ -2012,6 +2407,57 @@ def save_excludes(keys):
 
 def account_key(row):
     return (row.get("tool") or "") + ":" + (row.get("email") or row.get("label") or "")
+
+
+# "Reset for free": Anthropic's one-time limit refill for eligible plans, shown only on claude.ai
+# (Settings > Usage > "Limit resets"). The usage API does not expose it (checked: no field on any of
+# the 7 accounts), and claude.ai refuses non-browser clients, so the dashboard KEEPS a status per
+# account, filled by reading that page once: {"claude:<email>": {"status": "yes"|"no", "checked": date}}.
+FREE_RESET_FILE = os.path.join(ROOT, ".free-reset.json")
+
+
+def load_free_reset():
+    try:
+        with open(FREE_RESET_FILE) as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def set_free_reset(key, status, note=None, expires=None, kinds=None):
+    """Save one account's status; 'unknown' forgets it. Returns (ok, error).
+    expires: the card's own expiry text (e.g. "Oct 23"); kinds: which resets it offers (e.g. ["Full reset"])."""
+    import datetime
+    key = (key or "").strip()
+    if not key.startswith("claude:") or len(key) > 200 or any(ord(c) < 32 for c in key):
+        return False, "bad account key"
+    if status not in ("yes", "no", "unknown"):
+        return False, "status must be yes, no or unknown"
+    with _free_reset_guard:
+        d = load_free_reset()
+        if status == "unknown":
+            d.pop(key, None)
+        else:
+            entry = {"status": status, "checked": datetime.date.today().isoformat()}
+            if note:
+                entry["note"] = str(note)[:200]
+            if status == "yes" and expires:
+                entry["expires"] = str(expires).strip()[:40]
+            if status == "yes" and isinstance(kinds, list):
+                entry["kinds"] = [str(k).strip()[:40] for k in kinds[:5] if str(k).strip()]
+            d[key] = entry
+        tmp = FREE_RESET_FILE + ".tmp"
+        try:
+            with open(tmp, "w") as fh:
+                json.dump(d, fh, indent=1, sort_keys=True)
+            os.replace(tmp, FREE_RESET_FILE)      # atomic: a crash never leaves half a file
+        except OSError as e:
+            return False, "could not save: %s" % str(e)[:80]
+    return True, None
+
+
+_free_reset_guard = _threading.Lock()
 
 
 # Ported from the page's suggestion logic so the notifier picks the SAME account
@@ -2472,6 +2918,17 @@ def serve(a, port):
                     cache.invalidate()
                 else:
                     out = {"ok": False, "error": "bad account"}
+            elif path == "/api/free-reset":
+                ok, err = set_free_reset(body.get("key"), (body.get("status") or "").strip().lower(), body.get("note"),
+                                         body.get("expires"), body.get("kinds"))
+                out = {"ok": ok, "error": err, "freeReset": load_free_reset() if ok else None}
+            elif path == "/api/order":
+                keys = body.get("keys")
+                saved = save_order(keys) if isinstance(keys, list) else None
+                out = {"ok": saved is not None, "order": saved}
+            elif path == "/api/group-name":
+                g = set_group_name(body.get("id"), body.get("name"))
+                out = {"ok": g is not None, "groups": g}
             elif path == "/api/suggest-exclude":
                 # Server-persisted so the browser checkboxes and the Discord
                 # notifier agree on which accounts to leave out of the suggestion.

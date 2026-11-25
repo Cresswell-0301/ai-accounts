@@ -1,0 +1,279 @@
+#!/Users/nexflo/.local/bin/python3.12
+"""Fill the dashboard's "Free reset" column from claude.ai, one account at a time.
+
+Anthropic's "Reset for free" (a one-time limit refill) is shown ONLY on claude.ai > Settings > Usage >
+"Limit resets" - it is not in the usage API the dashboard reads, and claude.ai refuses non-browser
+clients. So this reads that page from a browser that is ALREADY signed in as the account:
+
+    1. sign in to claude.ai as the account (in a normal Arc window - private windows are not scriptable)
+    2. run:  ai-free-reset-check
+    3. it works out WHICH dashboard account is signed in, reads the "Limit resets" text, and saves
+       Yes / No on the dashboard. Repeat for the next account.
+
+READ-ONLY on claude.ai: it opens ONE new tab, reads the usage panel's text, and closes exactly that tab.
+It never clicks anything, and it only saves a clearly recognised answer for exactly one matching account.
+"""
+import argparse, datetime, json, re, subprocess, sys, time, urllib.request
+
+USAGE_URL = "https://claude.ai/settings/usage"
+
+# ── Arc (AppleScript). Everything is addressed INLINE: looping `set w to window i` fails with -1700. ──
+AS_FIND_WINDOW = '''
+tell application "Arc"
+	repeat with i from 1 to (count of windows)
+		try
+			repeat with j from 1 to (count of tabs of window i)
+				try
+					if (URL of tab j of window i) starts with "https://claude.ai" then return (id of window i) & ""
+				end try
+			end repeat
+		end try
+	end repeat
+	return ""
+end tell'''
+AS_TAB_IDS = '''
+on run argv
+	tell application "Arc"
+		set out to ""
+		repeat with j from 1 to (count of tabs of window id (item 1 of argv))
+			try
+				set out to out & (id of tab j of window id (item 1 of argv)) & linefeed
+			end try
+		end repeat
+		return out
+	end tell
+end run'''
+# `make` returns a specifier; asking it for its id raised -1700 AFTER the tab existed (a stray tab), so
+# this returns nothing from the new tab and the caller finds it by diffing ids.
+AS_OPEN = '''
+on run argv
+	tell application "Arc"
+		tell window id (item 1 of argv)
+			make new tab with properties {URL:(item 2 of argv)}
+		end tell
+		return "ok"
+	end tell
+end run'''
+AS_TAB_URL = '''
+on run argv
+	tell application "Arc"
+		set u to URL of (tab id (item 2 of argv) of window id (item 1 of argv))
+		return u as text
+	end tell
+end run'''
+AS_RUN_JS = '''
+on run argv
+	tell application "Arc"
+		if loading of (tab id (item 2 of argv) of window id (item 1 of argv)) then return "{\\"loading\\":true}"
+		return execute (tab id (item 2 of argv) of window id (item 1 of argv)) javascript (item 3 of argv)
+	end tell
+end run'''
+AS_CLOSE = '''
+on run argv
+	tell application "Arc"
+		close (tab id (item 2 of argv) of window id (item 1 of argv))
+		return "closed"
+	end tell
+end run'''
+
+# ── READ-ONLY page script: only the Usage panel's text (the block holding "Your usage" + "Limit resets"). ──
+JS_READ = r'''(() => {
+  const heads = Array.from(document.querySelectorAll("h1,h2,h3,h4,h5,[role=heading]"));
+  const find = (re) => heads.find(h => re.test((h.innerText || "").trim()));
+  const hUsage = find(/^Your usage$/i), hReset = find(/^Limit resets$/i);
+  if (!hUsage || !hReset) return JSON.stringify({ found: false, path: location.pathname });
+  let box = hUsage;
+  while (box && !box.contains(hReset)) box = box.parentElement;
+  const panel = box || hUsage.parentElement;
+  let b = hReset.parentElement;
+  for (let i = 0; i < 4 && b && (b.innerText || "").trim().length < (hReset.innerText || "").trim().length + 15; i++) b = b.parentElement;
+  return JSON.stringify({ found: true, panelText: (panel.innerText || "").trim().slice(0, 1800),
+                          limitResets: ((b && b.innerText) || "").trim().slice(0, 600) });
+})()'''
+
+
+def osa(script, *args, t=25):
+    r = subprocess.run(["osascript", "-", *args], input=script, capture_output=True, text=True, timeout=t)
+    return r.returncode, r.stdout.strip(), r.stderr.strip()
+
+
+def tab_ids(win):
+    rc, out, err = osa(AS_TAB_IDS, win)
+    if rc != 0:
+        raise RuntimeError("cannot list tabs: " + err[:160])
+    return {x for x in out.splitlines() if x.strip()}
+
+
+def read_usage_panel(win):
+    """Open ONE tab on the usage page, read the panel, close exactly that tab (always)."""
+    before = tab_ids(win)
+    rc, out, err = osa(AS_OPEN, win, USAGE_URL)
+    if rc != 0:
+        raise RuntimeError("could not open a tab: " + err[:160])
+    mine = None
+    try:
+        for _ in range(16):
+            new = tab_ids(win) - before
+            if new:
+                mine = sorted(new)[0]
+                break
+            time.sleep(0.5)
+        if not mine:
+            raise RuntimeError("opened a tab but could not find it - look for a stray settings/usage tab in Arc")
+        url = ""
+        for _ in range(20):                   # a brand-new tab reports a BLANK address for a moment
+            rc, url, err = osa(AS_TAB_URL, win, mine)
+            if url.strip():
+                break
+            time.sleep(0.5)
+        if not url.startswith("https://claude.ai/"):
+            raise RuntimeError("the new tab is not on claude.ai (address %r) - not reading it" % url[:60])
+        time.sleep(3)
+        for _ in range(16):
+            rc, out, err = osa(AS_RUN_JS, win, mine, JS_READ)
+            if rc == 0 and out and not out.startswith('{"loading"'):
+                try:
+                    v = json.loads(out)
+                    v = json.loads(v) if isinstance(v, str) else v
+                except Exception:
+                    v = {"found": False}
+                if v.get("found"):
+                    return v
+            time.sleep(1.5)
+        return {"found": False}
+    finally:
+        if mine:
+            rc, out, err = osa(AS_CLOSE, win, mine)
+            if rc != 0:
+                print("WARNING: could not close my tab %s - close it by hand (%s)" % (mine, err[:80]), file=sys.stderr)
+
+
+def tod(label):
+    """'12:00 PM' -> minutes since midnight."""
+    m = re.match(r"(\d{1,2}):(\d{2}) ([AP]M)", label)
+    h = int(m.group(1)) % 12 + (12 if m.group(3) == "PM" else 0)
+    return h * 60 + int(m.group(2))
+
+
+def parse_panel(text):
+    s = re.search(r"Current session\s+Resets (?:at )?(?:\w+ )?([0-9:]+ [AP]M)\s+(\d+)% used", text)
+    w = re.search(r"This week\s+Resets (?:at )?(?:(\w+day) )?([0-9:]+ [AP]M)\s+(\d+)% used", text)
+    return {"session": (tod(s.group(1)), int(s.group(2))) if s else None,
+            "weekly": (w.group(1), tod(w.group(2)), int(w.group(3))) if w else None}
+
+
+def window_of(row, kind):
+    for e in ((row.get("limits") or {}).get("windows") or []):
+        if e.get("kind") == kind:
+            return e
+    return None
+
+
+def local_tod_dow(epoch):
+    t = datetime.datetime.fromtimestamp(epoch) + datetime.timedelta(seconds=30)   # the page rounds to the minute
+    return t.hour * 60 + t.minute, t.strftime("%A")
+
+
+def identify(panel, rows):
+    """Which dashboard account is on the page? Match its weekly reset time (unique per account in practice),
+    then use the % and the session reset time to break ties. Returns the candidates, best first."""
+    if not panel["weekly"]:
+        return []
+    dow, wtod, wpct = panel["weekly"]
+    cands = []
+    for r in rows:
+        if r.get("tool") != "claude":
+            continue
+        w = window_of(r, "weekly_all")
+        if not w or not w.get("resets"):
+            continue
+        rt, rd = local_tod_dow(w["resets"])
+        if rt != wtod or (dow and dow != rd):
+            continue
+        score = 0
+        if abs((w.get("pct") or 0) - wpct) <= 6:
+            score += 2                          # the dashboard's reading can be ~2 minutes old
+        s = window_of(r, "session")
+        if panel["session"] and s and s.get("resets") and local_tod_dow(s["resets"])[0] == panel["session"][0]:
+            score += 1
+        cands.append((score, r))
+    cands.sort(key=lambda x: -x[0])
+    return cands
+
+
+def parse_resets(block):
+    """Read the 'Limit resets' text. An account with nothing says 'No resets right now'. One that has a reset
+    shows a CARD per kind ('Full reset', '5-hour reset'): a card with the 'Reset for free' button (and its
+    'Expires <date>'), or 'None right now'. Returns {status, cards, expires, kinds}; status is None for
+    ANYTHING not recognised, so the caller never saves a guess."""
+    text = re.sub(r"[-]", " ", block)            # icon glyphs from the page's icon font
+    text = " ".join(text.split())
+    body = re.sub(r"^Limit resets\s*", "", text)
+    starts = list(re.finditer(r"(?:Full|5-hour|Weekly|Session|Monthly|[A-Z][A-Za-z0-9-]*) reset(?= )", body))
+    cards = []
+    for i, m in enumerate(starts):
+        seg = body[m.end(): starts[i + 1].start() if i + 1 < len(starts) else len(body)]
+        exp = re.search(r"Expires ([A-Z][a-z]{2,8} \d{1,2}(?:, \d{4})?)", seg)
+        cards.append({"title": m.group(0), "button": bool(re.search(r"Reset for free", seg)),
+                      "none": bool(re.search(r"None right now", seg)), "expires": exp.group(1) if exp else None})
+    avail = [c for c in cards if c["button"]]
+    if avail:
+        status = "yes"
+    elif cards and all(c["none"] for c in cards):
+        status = "no"
+    elif not cards and re.search(r"No resets right now", body):
+        status = "no"
+    elif not cards and re.search(r"Reset for free", body):
+        status = "yes"                                        # a button but no card we could split out
+    else:
+        status = None
+    return {"status": status, "cards": cards, "expires": next((c["expires"] for c in avail if c["expires"]), None),
+            "kinds": [c["title"] for c in avail]}
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--dashboard", default="http://127.0.0.1:8787")
+    ap.add_argument("--window", help="Arc window id (default: the window that has a claude.ai tab)")
+    ap.add_argument("--dry-run", action="store_true", help="read and report, but do not save")
+    a = ap.parse_args()
+
+    win = a.window or osa(AS_FIND_WINDOW)[1]
+    if not win:
+        print("No claude.ai tab is open in a normal Arc window. Sign in to claude.ai as the account first "
+              "(not in a private window - Arc cannot script those).")
+        return 1
+    page = read_usage_panel(win)
+    if not page.get("found"):
+        print("Could not read the Usage panel - is that tab signed in? (the page may also have changed)")
+        return 2
+    panel = parse_panel(page["panelText"])
+    rows = json.load(urllib.request.urlopen(a.dashboard + "/data.json", timeout=20)).get("rows", [])
+    cands = identify(panel, rows)
+    block = " ".join(page["limitResets"].split())
+    res = parse_resets(page["limitResets"])
+    status = res["status"]
+
+    unique = len(cands) == 1 or (len(cands) > 1 and cands[0][0] > cands[1][0])
+    who = cands[0][1] if cands and unique else None
+    print("account     :", who["label"] if who else ("AMBIGUOUS: " + ", ".join(c[1]["label"] for c in cands) if cands else "not matched to any dashboard account"))
+    print("limit resets:", block)
+    for c in res["cards"]:
+        print("   %-13s %s" % (c["title"], ("Reset for free available" + (", expires " + c["expires"] if c["expires"] else "")) if c["button"] else "none right now" if c["none"] else "?"))
+    print("free reset  :", {"yes": "YES - still has it", "no": "no", None: "UNRECOGNISED text"}[status])
+    if not (who and status):
+        print("saved       : no (needs a recognised answer AND exactly one matching account)")
+        return 3
+    if a.dry_run:
+        print("saved       : no (--dry-run)")
+        return 0
+    body = json.dumps({"key": "claude:" + (who.get("email") or who["label"]), "status": status, "note": block[:150],
+                       "expires": res["expires"], "kinds": res["kinds"]}).encode()
+    req = urllib.request.Request(a.dashboard + "/api/free-reset", data=body, headers={"Content-Type": "application/json"})
+    res = json.load(urllib.request.urlopen(req, timeout=20))
+    print("saved       :", "yes, on the dashboard" if res.get("ok") else "NO - %s" % res.get("error"))
+    return 0 if res.get("ok") else 4
+
+
+if __name__ == "__main__":
+    sys.exit(main())

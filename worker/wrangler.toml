@@ -6,3 +6,11 @@ workers_dev = true
 [[kv_namespaces]]
 binding = "CFG"
 id = "8ba4a6aee898435ea8c3bea444cdfd26"
+
+[vars]
+PUBLIC_HOST = "nexxa-ai-usage-tracker.nexxa-ai-usage-tracker.workers.dev"
+
+# Every 10 minutes: refresh the offline snapshot and replay queued reports.
+# (Keeps KV writes under the free tier's 1000/day.)
+[triggers]
+crons = ["*/10 * * * *"]

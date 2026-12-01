@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+"""Run `codex` with all args, then report the run's tokens by purpose. Exits with codex's code."""
+import base64, glob, json, os, shutil, subprocess, sys, time
+
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import ai_purpose_common as c
+
+
+def email_from_auth(home):
+    try:
+        with open(os.path.join(home, "auth.json")) as f:
+            tok = (json.load(f).get("tokens") or {}).get("id_token") or ""
+        payload = tok.split(".")[1]
+        payload += "=" * (-len(payload) % 4)
+        return json.loads(base64.urlsafe_b64decode(payload)).get("email")
+    except Exception:
+        return None
+
+
+def report_run(home, start, cwd):
+    files = [p for p in glob.glob(os.path.join(home, "sessions", "**", "rollout-*.jsonl"), recursive=True)
+             if os.path.getmtime(p) >= start - 2]
+    if not files:
+        return
+    newest = max(files, key=os.path.getmtime)
+    sid, total, first, last = None, None, None, None
+    with open(newest, errors="replace") as f:
+        for line in f:
+            try:
+                e = json.loads(line)
+            except Exception:
+                continue
+            ts = c.parse_ts(e.get("timestamp") or "") if e.get("timestamp") else None
+            if ts:
+                first = first or ts
+                last = ts
+            p = e.get("payload") or {}
+            if e.get("type") == "session_meta":
+                sid = p.get("id") or p.get("session_id")
+                cwd = p.get("cwd") or cwd
+            elif p.get("type") == "token_count" and (p.get("info") or {}).get("total_token_usage"):
+                total = p["info"]["total_token_usage"]
+    if not total:
+        return
+    c.send_with_queue({
+        "tool": "codex",
+        "account": email_from_auth(home) or "unknown",
+        "purpose": c.resolve_purpose(cwd, start),
+        "project": os.path.basename(os.path.realpath(cwd)) or "/",
+        "tokens_in": int(total.get("input_tokens") or 0),  # includes cached_input_tokens
+        "tokens_out": int(total.get("output_tokens") or 0),  # includes reasoning tokens
+        "minutes": round((last - first).total_seconds() / 60, 2) if first and last else 0,
+        "session": sid or os.path.basename(newest)[:-6],
+        "ended": last.astimezone().isoformat(timespec="seconds") if last else c.iso_now(),
+    })
+
+
+def main():
+    real = os.environ.get("CODEX_BIN") or shutil.which("codex")
+    if not real:
+        sys.stderr.write("codex-purpose: codex not found on PATH (set CODEX_BIN)\n")
+        return 127
+    home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+    start, cwd = time.time(), os.getcwd()
+    try:
+        rc = subprocess.call([real] + sys.argv[1:])
+    except KeyboardInterrupt:
+        rc = 130
+    try:
+        report_run(home, start, cwd)
+    except Exception:
+        pass
+    return rc
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,16 @@
+#!/usr/bin/env python3
+"""Backend of the /purpose slash command: set or show this folder's session purpose."""
+import hashlib,os,re,sys,time
+a=sys.argv[1].strip().lower() if len(sys.argv)>1 else ""
+d=os.path.expanduser("~/.ai-purpose-override"); k=hashlib.sha256(os.path.realpath(os.getcwd()).encode()).hexdigest()[:32]; p=os.path.join(d,k)
+if a:
+    if not re.match(r"^[a-z0-9-]{1,32}$",a): print("Invalid purpose %r: use 1-32 of a-z 0-9 -" % a); sys.exit(0)
+    os.makedirs(d,exist_ok=True); open(p,"w").write(a+"\n"); print("Purpose set to: "+a+" (this session, cwd "+os.getcwd()+")"); sys.exit(0)
+try: print("Session override: "+open(p).readline().strip()+" (set "+time.strftime("%Y-%m-%d %H:%M",time.localtime(os.path.getmtime(p)))+"; applies only if set after the session started)")
+except Exception: print("No /purpose override for this folder.")
+x=os.path.realpath(os.getcwd())
+while True:
+    f=os.path.join(x,".ai-purpose")
+    if os.path.exists(f): print(".ai-purpose: "+open(f).readline().strip()+" ("+f+")"); break
+    if os.path.dirname(x)==x: print(".ai-purpose: none (default: untagged)"); break
+    x=os.path.dirname(x)

@@ -1,0 +1,11 @@
+#!/bin/bash
+# Public address for the dashboard through a Cloudflare quick tunnel (no domain needed).
+# The address is random and changes each time this starts; the current one is written to
+# ~/.ai-accounts/.tunnel-url. Requests through the tunnel are view-only (see README).
+URL_FILE="$HOME/.ai-accounts/.tunnel-url"
+rm -f "$URL_FILE"
+/opt/homebrew/bin/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8787 2>&1 | while IFS= read -r line; do
+  echo "$line"
+  u=$(printf '%s' "$line" | grep -o 'https://[a-z0-9-]*\.trycloudflare\.com')
+  [ -n "$u" ] && printf '%s\n' "$u" > "$URL_FILE"
+done

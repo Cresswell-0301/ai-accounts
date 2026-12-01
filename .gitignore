@@ -30,3 +30,8 @@ __pycache__/
 /.order.json.tmp
 /.groups.json
 /.groups.json.tmp
+/.report-key
+/.reports.jsonl
+/.reports.jsonl.tmp
+/.tunnel-url
+/tunnel.log

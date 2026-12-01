@@ -81,3 +81,18 @@ gitignored): **Yes** (with "until 22 Oct"), **No**, or **?** (not checked yet).
 - A **No** never changes back (a reset is one-time). A **Yes** shows the card's own expiry
   ("expires Oct 23"), names the kind of reset in its tooltip (a **Full reset** or a **5-hour
   reset** - an account can hold one of each), and turns to "Expired" the day after that date.
+
+## "Used on (this week)": usage by purpose
+
+Each Mac's purpose hook POSTs one report per session to `/api/report` with
+`Authorization: Bearer <key>`. The key is created on first start in
+`~/.ai-accounts/.report-key` (mode 600, gitignored); copy it on this Mac with
+`curl http://127.0.0.1:8787/api/report-key`. Body: `tool` (claude|codex),
+`account` (email), `purpose`, `project`, `tokens_in`, `tokens_out`, `minutes`,
+`session`, optional `ended` (ISO). A later report for the same session replaces
+the earlier one. Reports live in `.reports.jsonl` (gitignored); the page shows
+the last 7 days per account.
+
+`/api/report` is the only write route accepted from other machines. Any request
+carrying `Cf-Connecting-Ip`, `Cf-Ray`, `X-Forwarded-For` or `X-Forwarded-Host`
+(e.g. via a Cloudflare tunnel) is treated as remote: no controls.

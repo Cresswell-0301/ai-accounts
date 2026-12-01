@@ -1,0 +1,71 @@
+#!/usr/bin/env python3
+"""Claude Code SessionEnd/Stop hook: report a session's tokens by purpose.
+Always exits 0 and prints nothing to stdout."""
+import json, os, sys
+
+
+def main():
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    import ai_purpose_common as c
+
+    try:
+        hook = json.loads(sys.stdin.read() or "{}")
+    except Exception:
+        hook = {}
+    sid, tpath = hook.get("session_id"), hook.get("transcript_path")
+    cwd = hook.get("cwd") or os.getcwd()
+    if not sid or not tpath or not os.path.exists(tpath):
+        c.send_with_queue(None)  # still flush the queue
+        return
+    usage, first, last = {}, None, None
+    with open(tpath, errors="replace") as f:
+        for line in f:
+            try:
+                e = json.loads(line)
+            except Exception:
+                continue
+            ts = c.parse_ts(e.get("timestamp") or "") if e.get("timestamp") else None
+            if ts:
+                first = first or ts
+                last = ts
+            m = e.get("message") if e.get("type") == "assistant" else None
+            if isinstance(m, dict) and isinstance(m.get("usage"), dict):
+                usage[m.get("id") or e.get("uuid")] = m["usage"]  # last copy per id wins
+    tin = tout = 0
+    for u in usage.values():
+        tin += int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0) \
+            + int(u.get("cache_read_input_tokens") or 0)
+        tout += int(u.get("output_tokens") or 0)
+    account = None
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+    for p in ([os.path.join(cfg, ".claude.json")] if cfg else []) + [os.path.expanduser("~/.claude.json")]:
+        try:
+            with open(p) as f:
+                account = (json.load(f).get("oauthAccount") or {}).get("emailAddress")
+            if account:
+                break
+        except Exception:
+            pass
+    report = {
+        "tool": "claude",
+        "account": account or "unknown",
+        "purpose": c.resolve_purpose(cwd, first.timestamp() if first else None),
+        "project": os.path.basename(os.path.realpath(cwd)) or "/",
+        "tokens_in": tin,
+        "tokens_out": tout,
+        "minutes": round((last - first).total_seconds() / 60, 2) if first and last else 0,
+        "session": sid,
+        "ended": (last.astimezone().isoformat(timespec="seconds") if last else c.iso_now()),
+    }
+    if os.environ.get("AI_PURPOSE_DEBUG"):
+        sys.stderr.write(json.dumps(report) + "\n")
+    c.send_with_queue(report)
+
+
+if __name__ == "__main__":
+    try:
+        sys.stdout = open(os.devnull, "w")
+        main()
+    except Exception:
+        pass
+    os._exit(0)

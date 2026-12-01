@@ -257,6 +257,12 @@ tr.dragover td{box-shadow:inset 0 2px 0 #22c55e}
 .inc{margin:0;width:14px;height:14px;min-width:14px;flex:0 0 auto;cursor:pointer;accent-color:#22c55e}
 .rowstale td:not(.acct){opacity:.45}
 .msg{text-align:center;color:var(--mut)}
+.purp{min-width:170px;max-width:260px}
+.pbar{display:flex;height:6px;border-radius:3px;overflow:hidden;background:rgba(127,127,127,.18)}
+.pbar span{display:block;height:100%}
+.pchips{display:flex;flex-wrap:wrap;gap:4px 8px;margin-top:5px;font-size:11px;color:var(--mut)}
+.pchips i{display:inline-block;width:7px;height:7px;border-radius:2px;margin-right:4px;vertical-align:0}
+.pnone{font-size:11px;color:var(--mut)}
 .note{color:var(--mut);font-size:12px;margin-top:14px}
 .warnbadge{color:var(--bad);font-weight:700;margin-left:5px}
 .addrow{display:flex;gap:8px;flex-wrap:wrap;margin-top:16px;align-items:center}
@@ -321,7 +327,7 @@ color:var(--mut);font-weight:600;margin-bottom:5px}
 <div class="scroll"><table>
 <thead><tr><th>Account</th>
 <th class="n">Weekly Limit</th><th>Renew Time</th><th class="n">Weekly Fable</th>
-<th></th></tr></thead>
+<th>Used on (this week)</th><th></th></tr></thead>
 <tbody id="cc"></tbody></table></div>
 </div>
 
@@ -335,7 +341,7 @@ color:var(--mut);font-weight:600;margin-bottom:5px}
 </div></div>
 <div class="scroll"><table>
 <thead><tr><th>Account</th><th class="n">Usage</th><th>Renew Time</th>
-<th></th></tr></thead>
+<th>Used on (this week)</th><th></th></tr></thead>
 <tbody id="cx"></tbody></table></div>
 </div>
 
@@ -561,7 +567,32 @@ function pickChip(pick) {
 // "No" stays "No"; only a "Yes" ever changes (when it is used, or when the offer ends).
 const FREE_RESET_ENDS = "22 Oct";                              // the offer's last day (support article 17007452)
 const FREE_RESET_OVER = Date.parse("2026-10-23T00:00:00+08:00");  // after this a saved "Yes" is no longer true
-const IS_HOST = ["127.0.0.1", "localhost", "[::1]"].indexOf(location.hostname) >= 0;   // controls work on the host only
+// Controls work on the host only. The server says whether THIS request was local: a request through a
+// Cloudflare tunnel also arrives from 127.0.0.1, so the hostname alone is not enough.
+const IS_HOST = ["127.0.0.1", "localhost", "[::1]"].indexOf(location.hostname) >= 0 && !!(META && META.isLocal);
+
+// ── "Used on (this week)" column ─────────────────────────────────────────────
+const PURPOSE_COLORS = { development: "#4f8cff", testing: "#f5a524", review: "#a46cf5", docs: "#2fb67c", untagged: "#6b6b6b" };
+function purposeColor(p) {
+  if (PURPOSE_COLORS[p]) return PURPOSE_COLORS[p];
+  let h = 0; for (let i = 0; i < p.length; i++) h = (h * 31 + p.charCodeAt(i)) >>> 0;
+  return "hsl(" + (h % 360) + ",55%,55%)";
+}
+function purposeCell(r, weekPct) {
+  const all = (META && META.purposes && META.purposes[r.tool]) || {};
+  const by = all[String(r.email || "").toLowerCase()] || {};
+  const parts = Object.keys(by).map(k => [k, by[k]]).filter(x => x[1] > 0).sort((x, y) => y[1] - x[1]);
+  const total = parts.reduce((s, x) => s + x[1], 0);
+  if (!total) return '<td class="purp"><span class="pnone">No reports yet. The purpose hook isn\u2019t installed on that Mac.</span></td>';
+  const wk = typeof weekPct === "number" ? weekPct : null;
+  const segs = parts.map(([p, n]) => {
+    const share = n / total, pct = Math.round(share * 100);
+    const tip = escH(p) + ": " + pct + "% of tokens" + (wk == null ? "" : " \u2248 " + Math.round(wk * share) + "% of the weekly limit");
+    return '<span style="width:' + (share * 100).toFixed(2) + "%;background:" + purposeColor(p) + '" title="' + tip + '"></span>';
+  }).join("");
+  const chips = parts.map(([p, n]) => '<span><i style="background:' + purposeColor(p) + '"></i>' + escH(p) + " " + Math.round(n / total * 100) + "%</span>").join("");
+  return '<td class="purp"><div class="pbar">' + segs + '</div><div class="pchips">' + chips + "</div></td>";
+}
 
 // The end of the day named by a card's own expiry text ("Oct 23" -> the end of 23 Oct, local time). The card
 // gives no year, so a date months in the past means next year; unreadable text falls back to the offer's end.
@@ -717,7 +748,7 @@ function render() {
     if (!wins.length) {
       const why = (r.limits && r.limits.error) || r.skipped || "no data";
       return `<tr><td class="acct"${deadTitle(r)}>${r.label}<small>${r.email || ""}</small></td>
-        <td colspan="3" class="msg">${why}</td>${actions(r)}</tr>`;
+        <td colspan="3" class="msg">${why}</td>${purposeCell(r, null)}${actions(r)}</tr>`;
     }
     // The usage API now leaves the 5-hour window out entirely when no session is running, so a live
     // account with no "session" entry is idle, not unknown: show 0% / "no active session", not a dash.
@@ -730,8 +761,8 @@ function render() {
     const pick = isPick ? (fb ? '<span class="badge-free">frees up next</span>' : '<span class="badge-pick">use first</span>') : "";
     return `<tr class="${dimRow(r) ? "rowstale" : ""}${isPick ? (fb ? " rowfree" : " rowpick") : ""}"><td class="acct"${deadTitle(r)}>${r.label}${pick}<small>${r.email || ""}${st}</small></td>
       ${cell(week)}<td class="renew">${rtime(week, "weekly")}</td>
-      ${cell(fab)}${actions(r)}</tr>`;
-  }, 5).join("") : '<tr><td colspan="5" class="empty">No Claude accounts configured.</td></tr>';
+      ${cell(fab)}${purposeCell(r, week && week.pct)}${actions(r)}</tr>`;
+  }, 6).join("") : '<tr><td colspan="6" class="empty">No Claude accounts configured.</td></tr>';
 
   $("ccsync").textContent = sectionSync(cc);
   $("ccpick").innerHTML = pickChip(ccPick);
@@ -747,7 +778,7 @@ function render() {
     const head = `<td class="acct"${deadTitle(r)}>${r.label}<small>${r.email || ""}${plan ? " \u00b7 " + plan : ""}</small></td>`;
     if (!wins.length) {
       const why = (r.limits && r.limits.error) || r.skipped || "no data";
-      return `<tr>${head}<td colspan="2" class="msg">${why}</td>${actions(r)}</tr>`;
+      return `<tr>${head}<td colspan="2" class="msg">${why}</td>${purposeCell(r, null)}${actions(r)}</tr>`;
     }
     const w = wins[0];
     const extra = wins.length > 1
@@ -758,8 +789,8 @@ function render() {
     const head2 = `<td class="acct"${deadTitle(r)}>${r.label}${pick}<small>${r.email || ""}${plan ? " \u00b7 " + plan : ""}${st}</small></td>`;
     return `<tr class="${dimRow(r) ? "rowstale" : ""}${isPick ? (fb ? " rowfree" : " rowpick") : ""}">${head2}${cell(w)}
       <td class="renew"><b>${when(w.resets, w.inferred)}</b>${relDays(w.resets)}${extra}</td>
-      ${actions(r)}</tr>`;
-  }, 4).join("") : '<tr><td colspan="4" class="empty">No Codex accounts configured.</td></tr>';
+      ${purposeCell(r, w.pct)}${actions(r)}</tr>`;
+  }, 5).join("") : '<tr><td colspan="5" class="empty">No Codex accounts configured.</td></tr>';
 
   wireRows();
 }
@@ -2254,6 +2285,139 @@ def login_state(tool, name):
             "error": ent.get("error")}
 
 
+# ── Usage by purpose ─────────────────────────────────────────────────────────
+# A small hook on each Mac POSTs one report per session to /api/report (key-gated;
+# the key lives in .report-key, mode 600). Reports are kept in .reports.jsonl and
+# the page shows this week's tokens per account split by purpose.
+REPORT_KEY_FILE = os.path.join(ROOT, ".report-key")
+REPORTS_FILE = os.path.join(ROOT, ".reports.jsonl")
+_reports_guard = _threading.Lock()
+PROXY_HEADERS = ("Cf-Connecting-Ip", "Cf-Ray", "X-Forwarded-For", "X-Forwarded-Host")
+
+
+def ensure_report_key():
+    import secrets
+    try:
+        with open(REPORT_KEY_FILE) as fh:
+            k = fh.read().strip()
+        if k:
+            return k
+    except OSError:
+        pass
+    k = secrets.token_urlsafe(32)
+    fd = os.open(REPORT_KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(k + "\n")
+    os.chmod(REPORT_KEY_FILE, 0o600)
+    return k
+
+
+def _parse_iso(t):
+    import datetime
+    try:
+        d = datetime.datetime.fromisoformat(str(t).strip().replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        return None
+    if d.tzinfo is None:
+        d = d.astimezone()                     # naive = this Mac's local time
+    return d.astimezone(datetime.timezone.utc)
+
+
+def validate_report(b):
+    """(record, None) or (None, error)."""
+    import datetime
+    if not isinstance(b, dict):
+        return None, "body must be a JSON object"
+    tool = b.get("tool")
+    if tool not in ("claude", "codex"):
+        return None, "tool must be claude or codex"
+    acct = b.get("account")
+    if not isinstance(acct, str) or "@" not in acct or len(acct) > 200:
+        return None, "account (email) is required"
+    sess = b.get("session")
+    if not isinstance(sess, str) or not sess.strip() or len(sess) > 200:
+        return None, "session is required"
+    purpose = str(b.get("purpose") or "").strip().lower()
+    if not re.fullmatch(r"[a-z0-9-]{1,32}", purpose):
+        purpose = "untagged"
+    project = b.get("project") or ""
+    if not isinstance(project, str):
+        return None, "project must be a string"
+    nums = {}
+    for f in ("tokens_in", "tokens_out"):
+        v = b.get(f, 0)
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+            return None, "%s must be a non-negative integer" % f
+        nums[f] = v
+    mins = b.get("minutes", 0)
+    if isinstance(mins, bool) or not isinstance(mins, (int, float)) or mins != mins or mins < 0:
+        return None, "minutes must be a non-negative number"
+    if b.get("ended") is not None:
+        ended = _parse_iso(b.get("ended"))
+        if ended is None:
+            return None, "ended must be an ISO time"
+    else:
+        ended = datetime.datetime.now(datetime.timezone.utc)
+    return {"tool": tool, "account": acct.strip().lower(), "purpose": purpose,
+            "project": project[:100], "tokens_in": nums["tokens_in"], "tokens_out": nums["tokens_out"],
+            "minutes": mins, "session": sess.strip(), "ended": ended.isoformat(),
+            "received": datetime.datetime.now(datetime.timezone.utc).isoformat()}, None
+
+
+def _read_reports():
+    out = []
+    try:
+        with open(REPORTS_FILE) as fh:
+            for line in fh:
+                try:
+                    r = json.loads(line)
+                    if isinstance(r, dict):
+                        out.append(r)
+                except ValueError:
+                    pass
+    except OSError:
+        pass
+    return out
+
+
+def save_report(rec):
+    """Store a report; a later report for the same (tool, session) replaces the earlier one."""
+    with _reports_guard:
+        key = (rec["tool"], rec["session"])
+        old = _read_reports()
+        if any((r.get("tool"), r.get("session")) == key for r in old):
+            keep = [r for r in old if (r.get("tool"), r.get("session")) != key] + [rec]
+            tmp = REPORTS_FILE + ".tmp"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                for r in keep:
+                    fh.write(json.dumps(r) + "\n")
+            os.replace(tmp, REPORTS_FILE)
+        else:
+            fd = os.open(REPORTS_FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a") as fh:
+                fh.write(json.dumps(rec) + "\n")
+
+
+def purposes_week():
+    """{tool: {email: {purpose: tokens}}} for reports that ended in the last 7 days."""
+    import datetime
+    cut = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)
+    out = {"claude": {}, "codex": {}}
+    with _reports_guard:
+        reps = _read_reports()
+    for r in reps:
+        t = _parse_iso(r.get("ended"))
+        if t is None or t < cut or r.get("tool") not in out:
+            continue
+        acct = str(r.get("account") or "").lower()
+        n = int(r.get("tokens_in") or 0) + int(r.get("tokens_out") or 0)
+        by = out[r["tool"]].setdefault(acct, {})
+        p = r.get("purpose") or "untagged"
+        by[p] = by.get(p, 0) + n
+    return out
+
+
 def meta_for(a, live=False, ts=None):
     import datetime
     when = datetime.datetime.fromtimestamp(ts) if ts else datetime.datetime.now()
@@ -2261,7 +2425,8 @@ def meta_for(a, live=False, ts=None):
             "generated": when.strftime("%H:%M:%S" if live else "%Y-%m-%d %H:%M"),
             "live": bool(live), "interval": getattr(a, "interval", 60),
             # read on every request, so a status saved by one browser shows in all of them
-            "freeReset": load_free_reset(), "order": load_order(), "groups": load_groups()}
+            "freeReset": load_free_reset(), "order": load_order(), "groups": load_groups(),
+            "purposes": purposes_week()}
 
 
 def build_html(rows, meta):
@@ -2848,14 +3013,64 @@ def serve(a, port):
             self.end_headers()
             self.wfile.write(body)
 
+        def _is_local(self):
+            # A Cloudflare tunnel (or any reverse proxy) connects from 127.0.0.1 too, so a
+            # request that carries a proxy header is NOT local, whatever its address.
+            if self.client_address[0] not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+                return False
+            return not any(self.headers.get(h) for h in PROXY_HEADERS)
+
+        def _meta(self, t):
+            m = meta_for(a, True, t)
+            m["isLocal"] = self._is_local()
+            return m
+
+        def _json(self, code, obj):
+            body = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _report(self):
+            import hmac
+            auth = self.headers.get("Authorization") or ""
+            given = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+            if not given or not hmac.compare_digest(given.encode(), report_key.encode()):
+                return self._json(401, {"ok": False, "error": "bad or missing key"})
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                return self._json(400, {"ok": False, "error": "bad Content-Length"})
+            if n > 64 * 1024:
+                return self._json(413, {"ok": False, "error": "body over 64 KB"})
+            try:
+                body = json.loads(self.rfile.read(n).decode() or "{}")
+            except Exception:
+                return self._json(400, {"ok": False, "error": "body is not JSON"})
+            rec, err = validate_report(body)
+            if err:
+                return self._json(400, {"ok": False, "error": err})
+            try:
+                save_report(rec)
+            except OSError as e:
+                return self._json(500, {"ok": False, "error": "could not save: %s" % str(e)[:80]})
+            return self._json(200, {"ok": True})
+
         def do_GET(self):
             if self.path.startswith("/data.json"):
                 rows, t = rows_now("force=1" in self.path)
-                self._send(json.dumps({"rows": rows, "meta": meta_for(a, True, t)}),
+                self._send(json.dumps({"rows": rows, "meta": self._meta(t)}),
                            "application/json")
             elif self.path in ("/", "/index.html"):
                 rows, t = rows_now()
-                self._send(build_html(rows, meta_for(a, True, t)), "text/html; charset=utf-8")
+                self._send(build_html(rows, self._meta(t)), "text/html; charset=utf-8")
+            elif self.path == "/api/report-key":
+                if not self._is_local():
+                    return self._json(403, {"ok": False, "error": "only from this Mac (http://127.0.0.1)"})
+                self._json(200, {"ok": True, "key": report_key})
             else:
                 self.send_error(404)
 
@@ -2866,7 +3081,9 @@ def serve(a, port):
             # is bound to the LAN for colleagues to VIEW, a colleague's browser can
             # still GET the page but a POST from their IP is refused here. Do the
             # control actions from http://127.0.0.1:%d on this Mac.
-            if self.client_address[0] not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            if urllib.parse.urlparse(self.path).path == "/api/report":
+                return self._report()             # the one key-gated write route open to other machines
+            if not self._is_local():
                 self._send(json.dumps({"ok": False, "error": "controls are only available on the host machine (http://127.0.0.1)"}),
                            "application/json")
                 return
@@ -2941,6 +3158,7 @@ def serve(a, port):
             self._send(json.dumps(out), "application/json")
 
     _cache_load()
+    report_key = ensure_report_key()
 
     def codex_auto_loop():
         import time

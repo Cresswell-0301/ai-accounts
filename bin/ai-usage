@@ -310,6 +310,7 @@ padding:22px;width:100%;max-width:380px;box-shadow:0 18px 50px rgba(0,0,0,.35)}
 color:var(--mut);font-weight:600;margin-bottom:5px}
 .field input,.field select{width:100%}
 .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
+.cpy{cursor:pointer;margin-left:5px;opacity:.55;font-size:11px;user-select:none}.cpy:hover{opacity:1}.cpy.ok{color:#3fb950;opacity:1}
 </style></head><body><div class="wrap">
 <div class="pagehead">
   <div class="titlewrap"><h1>AI Usage</h1><div class="sub" id="sub"></div></div>
@@ -638,6 +639,18 @@ function ago(t) {
 // A signed-out row is dimmed but carries no text (that was asked for: the badge read as clutter next to the
 // email). The reason lives in a hover note on the account cell instead. Only an EXPLICIT sign-in error counts,
 // never mere age: an account that is just a day behind is not signed out.
+function copyBtn(e) {
+  if (!e) return "";
+  return '<span class="cpy" data-copy="' + String(e).replace(/"/g, "&quot;") + '" title="Copy email">\u29c9</span>';
+}
+document.addEventListener("click", ev => {
+  const b = ev.target.closest && ev.target.closest(".cpy");
+  if (!b) return;
+  ev.stopPropagation(); ev.preventDefault();
+  const t = b.dataset.copy, done = () => { b.textContent = "\u2713"; b.classList.add("ok"); setTimeout(() => { b.textContent = "\u29c9"; b.classList.remove("ok"); }, 1200); };
+  if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(t).then(done, () => {});
+  else { const a = document.createElement("textarea"); a.value = t; document.body.appendChild(a); a.select(); try { document.execCommand("copy"); done(); } catch (_) {} a.remove(); }
+}, true);
 function deadTitle(r) {
   const L = r.limits || {};
   if (String(L.error || "").indexOf("re-login") < 0) return "";
@@ -747,7 +760,7 @@ function render() {
     const wins = (r.limits && r.limits.windows) || [];
     if (!wins.length) {
       const why = (r.limits && r.limits.error) || r.skipped || "no data";
-      return `<tr><td class="acct"${deadTitle(r)}>${r.label}<small>${r.email || ""}</small></td>
+      return `<tr><td class="acct"${deadTitle(r)}>${r.label}<small>${r.email || ""}${copyBtn(r.email)}</small></td>
         <td colspan="3" class="msg">${why}</td>${purposeCell(r, null)}${actions(r)}</tr>`;
     }
     // The usage API now leaves the 5-hour window out entirely when no session is running, so a live
@@ -759,7 +772,7 @@ function render() {
     const st = staleTag(r);
     const isPick = ccPick && r === ccPick.row, fb = isPick && ccPick.mode === "fallback";
     const pick = isPick ? (fb ? '<span class="badge-free">frees up next</span>' : '<span class="badge-pick">use first</span>') : "";
-    return `<tr class="${dimRow(r) ? "rowstale" : ""}${isPick ? (fb ? " rowfree" : " rowpick") : ""}"><td class="acct"${deadTitle(r)}>${r.label}${pick}<small>${r.email || ""}${st}</small></td>
+    return `<tr class="${dimRow(r) ? "rowstale" : ""}${isPick ? (fb ? " rowfree" : " rowpick") : ""}"><td class="acct"${deadTitle(r)}>${r.label}${pick}<small>${r.email || ""}${copyBtn(r.email)}${st}</small></td>
       ${cell(week)}<td class="renew">${rtime(week, "weekly")}</td>
       ${cell(fab)}${purposeCell(r, week && week.pct)}${actions(r)}</tr>`;
   }, 6).join("") : '<tr><td colspan="6" class="empty">No Claude accounts configured.</td></tr>';
@@ -775,7 +788,7 @@ function render() {
     const plan = r.plan || (r.limits && r.limits.plan) || "";
     const isPick = cxPick && r === cxPick.row, fb = isPick && cxPick.mode === "fallback";
     const pick = isPick ? (fb ? '<span class="badge-free">frees up next</span>' : '<span class="badge-pick">use first</span>') : "";
-    const head = `<td class="acct"${deadTitle(r)}>${r.label}<small>${r.email || ""}${plan ? " \u00b7 " + plan : ""}</small></td>`;
+    const head = `<td class="acct"${deadTitle(r)}>${r.label}<small>${r.email || ""}${copyBtn(r.email)}${plan ? " \u00b7 " + plan : ""}</small></td>`;
     if (!wins.length) {
       const why = (r.limits && r.limits.error) || r.skipped || "no data";
       return `<tr>${head}<td colspan="2" class="msg">${why}</td>${purposeCell(r, null)}${actions(r)}</tr>`;
@@ -786,7 +799,7 @@ function render() {
           x.label + " " + Math.round(x.pct) + "%").join(" \u00b7 ") + "</div>"
       : "";
     const st = staleTag(r);
-    const head2 = `<td class="acct"${deadTitle(r)}>${r.label}${pick}<small>${r.email || ""}${plan ? " \u00b7 " + plan : ""}${st}</small></td>`;
+    const head2 = `<td class="acct"${deadTitle(r)}>${r.label}${pick}<small>${r.email || ""}${copyBtn(r.email)}${plan ? " \u00b7 " + plan : ""}${st}</small></td>`;
     return `<tr class="${dimRow(r) ? "rowstale" : ""}${isPick ? (fb ? " rowfree" : " rowpick") : ""}">${head2}${cell(w)}
       <td class="renew"><b>${when(w.resets, w.inferred)}</b>${relDays(w.resets)}${extra}</td>
       ${purposeCell(r, w.pct)}${actions(r)}</tr>`;

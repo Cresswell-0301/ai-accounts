@@ -592,7 +592,7 @@ function purposeCell(r, weekPct) {
     const tip = escH(p) + ": " + pct + "% of tokens" + (wk == null ? "" : " \u2248 " + Math.round(wk * share) + "% of the weekly limit");
     return '<span style="width:' + (share * 100).toFixed(2) + "%;background:" + purposeColor(p) + '" title="' + tip + '"></span>';
   }).join("");
-  const chips = parts.map(([p, n]) => '<span><i style="background:' + purposeColor(p) + '"></i>' + escH(p) + " " + Math.round(n / total * 100) + "%</span>").join("");
+  const chips = parts.filter(([p, n]) => Math.round(n / total * 100) > 0).map(([p, n]) => '<span><i style="background:' + purposeColor(p) + '"></i>' + escH(p) + " " + Math.round(n / total * 100) + "%</span>").join("");
   return '<td class="purp"><div class="pbar">' + segs + '</div><div class="pchips">' + chips + "</div></td>";
 }
 
@@ -2671,7 +2671,7 @@ document.getElementById("list").innerHTML=D.length?D.map(d=>{
  return `<div class="card"><div class="ch"><b>${dt(d.to)}</b><span class="mut">${dt(d.from)} → ${dt(d.to)} · ${f(tot)} tokens</span></div>
  <div class="scroll"><table><thead><tr><th>ACCOUNT</th><th class="num">TOKENS</th><th class="num">SESSIONS</th><th>USED ON</th><th class="num">WEEKLY LIMIT</th><th>RENEWS</th></tr></thead><tbody>`+
  d.accounts.map(a=>{const ks=Object.keys(a.purposes).sort((x,y)=>a.purposes[y]-a.purposes[x]);
-  const bar=a.tokens?`<div class="split">${ks.map(k=>`<i style="width:${100*a.purposes[k]/a.tokens}%;background:${col(k)}"></i>`).join("")}</div><div class="tags">${ks.map(k=>`<s style="background:${col(k)}"></s>${k} ${Math.round(100*a.purposes[k]/a.tokens)}%`).join("")}</div>`:'<span class="mut">no reported use</span>';
+  const bar=a.tokens?`<div class="split">${ks.map(k=>`<i style="width:${100*a.purposes[k]/a.tokens}%;background:${col(k)}"></i>`).join("")}</div><div class="tags">${ks.filter(k=>Math.round(100*a.purposes[k]/a.tokens)>0).map(k=>`<s style="background:${col(k)}"></s>${k} ${Math.round(100*a.purposes[k]/a.tokens)}%`).join("")}</div>`:'<span class="mut">no reported use</span>';
   return `<tr><td><span class="tool">${a.tool}</span><br>${a.label||""}<div class="mut">${a.account}</div></td><td class="num">${f(a.tokens)}</td><td class="num">${a.sessions}</td><td>${bar}</td>
   <td class="num">${a.weeklyPct==null?"–":Math.round(a.weeklyPct)+"%"}${a.limitReported?' <span class="rep">↑</span>':""}</td><td>${a.renews?dt(a.renews*1000):"–"}</td></tr>`}).join("")+`</tbody></table></div></div>`}).join(""):'<div class="card mut">No updates yet. The first is saved at the next 6:00 pm (weekdays) or Monday 9:00 am.</div>';
 </script></body></html>"""

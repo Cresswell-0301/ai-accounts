@@ -311,6 +311,7 @@ color:var(--mut);font-weight:600;margin-bottom:5px}
 .field input,.field select{width:100%}
 .actions{display:flex;gap:8px;justify-content:flex-end;margin-top:18px}
 .cpy{cursor:pointer;margin-left:5px;opacity:.55;font-size:11px;user-select:none}.cpy:hover{opacity:1}.cpy.ok{color:#3fb950;opacity:1}
+.pushd{color:#4f8cff;font-size:10.5px;margin-left:4px}
 </style></head><body><div class="wrap">
 <div class="pagehead">
   <div class="titlewrap"><h1>AI Usage</h1><div class="sub" id="sub"></div></div>
@@ -639,6 +640,11 @@ function ago(t) {
 // A signed-out row is dimmed but carries no text (that was asked for: the badge read as clutter next to the
 // email). The reason lives in a hover note on the account cell instead. Only an EXPLICIT sign-in error counts,
 // never mere age: an account that is just a day behind is not signed out.
+function pushedTag(r) {
+  const L = r.limits || {};
+  if (!L.pushed) return "";
+  return ' <span class="pushd" title="Limit and renew time came from this account\'s own Mac via its purpose report, because it is newer than this dashboard\'s reading.">\u2191 reported</span>';
+}
 function copyBtn(e) {
   if (!e) return "";
   return '<span class="cpy" data-copy="' + String(e).replace(/"/g, "&quot;") + '" title="Copy email">\u29c9</span>';
@@ -760,7 +766,7 @@ function render() {
     const wins = (r.limits && r.limits.windows) || [];
     if (!wins.length) {
       const why = (r.limits && r.limits.error) || r.skipped || "no data";
-      return `<tr><td class="acct"${deadTitle(r)}>${r.label}<small>${r.email || ""}${copyBtn(r.email)}</small></td>
+      return `<tr><td class="acct"${deadTitle(r)}>${r.label}<small>${r.email || ""}${copyBtn(r.email)}${pushedTag(r)}</small></td>
         <td colspan="3" class="msg">${why}</td>${purposeCell(r, null)}${actions(r)}</tr>`;
     }
     // The usage API now leaves the 5-hour window out entirely when no session is running, so a live
@@ -772,7 +778,7 @@ function render() {
     const st = staleTag(r);
     const isPick = ccPick && r === ccPick.row, fb = isPick && ccPick.mode === "fallback";
     const pick = isPick ? (fb ? '<span class="badge-free">frees up next</span>' : '<span class="badge-pick">use first</span>') : "";
-    return `<tr class="${dimRow(r) ? "rowstale" : ""}${isPick ? (fb ? " rowfree" : " rowpick") : ""}"><td class="acct"${deadTitle(r)}>${r.label}${pick}<small>${r.email || ""}${copyBtn(r.email)}${st}</small></td>
+    return `<tr class="${dimRow(r) ? "rowstale" : ""}${isPick ? (fb ? " rowfree" : " rowpick") : ""}"><td class="acct"${deadTitle(r)}>${r.label}${pick}<small>${r.email || ""}${copyBtn(r.email)}${pushedTag(r)}${st}</small></td>
       ${cell(week)}<td class="renew">${rtime(week, "weekly")}</td>
       ${cell(fab)}${purposeCell(r, week && week.pct)}${actions(r)}</tr>`;
   }, 6).join("") : '<tr><td colspan="6" class="empty">No Claude accounts configured.</td></tr>';
@@ -788,7 +794,7 @@ function render() {
     const plan = r.plan || (r.limits && r.limits.plan) || "";
     const isPick = cxPick && r === cxPick.row, fb = isPick && cxPick.mode === "fallback";
     const pick = isPick ? (fb ? '<span class="badge-free">frees up next</span>' : '<span class="badge-pick">use first</span>') : "";
-    const head = `<td class="acct"${deadTitle(r)}>${r.label}<small>${r.email || ""}${copyBtn(r.email)}${plan ? " \u00b7 " + plan : ""}</small></td>`;
+    const head = `<td class="acct"${deadTitle(r)}>${r.label}<small>${r.email || ""}${copyBtn(r.email)}${pushedTag(r)}${plan ? " \u00b7 " + plan : ""}</small></td>`;
     if (!wins.length) {
       const why = (r.limits && r.limits.error) || r.skipped || "no data";
       return `<tr>${head}<td colspan="2" class="msg">${why}</td>${purposeCell(r, null)}${actions(r)}</tr>`;
@@ -799,7 +805,7 @@ function render() {
           x.label + " " + Math.round(x.pct) + "%").join(" \u00b7 ") + "</div>"
       : "";
     const st = staleTag(r);
-    const head2 = `<td class="acct"${deadTitle(r)}>${r.label}${pick}<small>${r.email || ""}${copyBtn(r.email)}${plan ? " \u00b7 " + plan : ""}${st}</small></td>`;
+    const head2 = `<td class="acct"${deadTitle(r)}>${r.label}${pick}<small>${r.email || ""}${copyBtn(r.email)}${pushedTag(r)}${plan ? " \u00b7 " + plan : ""}${st}</small></td>`;
     return `<tr class="${dimRow(r) ? "rowstale" : ""}${isPick ? (fb ? " rowfree" : " rowpick") : ""}">${head2}${cell(w)}
       <td class="renew"><b>${when(w.resets, w.inferred)}</b>${relDays(w.resets)}${extra}</td>
       ${purposeCell(r, w.pct)}${actions(r)}</tr>`;
@@ -1597,6 +1603,13 @@ def claude_limits(d):
             cached = json.load(fh).get("cachedUsageUtilization") or {}
     except Exception:
         return None
+    return claude_limits_from_cache(cached)
+
+
+def claude_limits_from_cache(cached):
+    """Parse a Claude Code cachedUsageUtilization blob (from this Mac, or pushed by a reporter)."""
+    if not isinstance(cached, dict):
+        return None
     u = cached.get("utilization") or {}
     if not u:
         return None
@@ -1735,7 +1748,7 @@ def _codex_reading_from_line(line, fp):
         return None
     return {
         "windows": wins,
-        "as_of": _iso_epoch(obj.get("timestamp")) or os.path.getmtime(fp),
+        "as_of": _iso_epoch(obj.get("timestamp")) or (os.path.getmtime(fp) if fp else None),
         "plan": rl.get("plan_type"),
         "credits": (None if not creds.get("has_credits") and creds.get("balance") in (None, "0")
                     else {"balance": creds.get("balance"),
@@ -2412,6 +2425,79 @@ def save_report(rec):
                 fh.write(json.dumps(rec) + "\n")
 
 
+# Reporters also push their own Mac's latest limit reading (Claude Code's cached usage, or the
+# rate_limits of the Codex run), so a row keeps updating even when this Mac's own reading is old,
+# missing or its sign-in has died. Only the newest reading per (tool, account) is kept.
+PUSHED_FILE = os.path.join(ROOT, ".pushed-limits.json")
+
+
+def _load_pushed():
+    try:
+        with open(PUSHED_FILE) as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_pushed_limits(tool, account, body):
+    import time
+    lim = None
+    if tool == "claude" and isinstance(body.get("usage_cache"), dict):
+        lim = claude_limits_from_cache(body["usage_cache"])
+    elif tool == "codex" and isinstance(body.get("rate_limits_event"), dict):
+        ev = dict(body["rate_limits_event"])
+        ev.setdefault("timestamp", body.get("ended"))
+        lim = _codex_reading_from_line(json.dumps(ev), None) if ev.get("timestamp") else None
+    if not lim or not lim.get("windows") or not lim.get("as_of"):
+        return
+    if lim["as_of"] > time.time() + 300:
+        return                                            # a clock far ahead; don't trust it
+    with _reports_guard:
+        d = _load_pushed()
+        cur = (d.get(tool) or {}).get(account)
+        if cur and (cur.get("as_of") or 0) >= lim["as_of"]:
+            return
+        lim["pushed_at"] = time.time()
+        d.setdefault(tool, {})[account] = lim
+        tmp = PUSHED_FILE + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            json.dump(d, fh)
+        os.replace(tmp, PUSHED_FILE)
+
+
+def with_pushed(rows):
+    """Copies of rows where a pushed reading is newer than (or replaces a missing/dead) own reading."""
+    import copy, time
+    d = _load_pushed()
+    if not d:
+        return rows
+    out = []
+    now = time.time()
+    for r in rows:
+        p = isinstance(r, dict) and (d.get(r.get("tool")) or {}).get(str(r.get("email") or "").lower())
+        if not p or str(r.get("skipped") or "").startswith("excluded"):
+            out.append(r)
+            continue
+        own = r.get("limits") or {}
+        own_ok = own.get("windows") and own.get("as_of") and not own.get("error")
+        if own_ok and own["as_of"] >= p["as_of"]:
+            out.append(r)
+            continue
+        r = dict(r)
+        lim = copy.deepcopy(p)
+        lim["live"] = False
+        lim["pushed"] = True
+        for w in lim["windows"]:
+            if w.get("resets") and w["resets"] <= now:
+                w["pct"], w["left"] = 0, 100
+                w["inferred"] = "window reset since this reading"
+        r["limits"] = lim
+        out.append(r)
+    return out
+
+
 def purposes_week():
     """{tool: {email: {purpose: tokens}}} for reports that ended in the last 7 days."""
     import datetime
@@ -3086,6 +3172,7 @@ def serve(a, port):
                 return self._json(400, {"ok": False, "error": err})
             try:
                 save_report(rec)
+                save_pushed_limits(rec["tool"], rec["account"], body)
             except OSError as e:
                 return self._json(500, {"ok": False, "error": "could not save: %s" % str(e)[:80]})
             return self._json(200, {"ok": True})
@@ -3093,10 +3180,12 @@ def serve(a, port):
         def do_GET(self):
             if self.path.startswith("/data.json"):
                 rows, t = rows_now("force=1" in self.path)
+                rows = with_pushed(rows)
                 self._send(json.dumps({"rows": rows, "meta": self._meta(t)}),
                            "application/json")
             elif self.path in ("/", "/index.html"):
                 rows, t = rows_now()
+                rows = with_pushed(rows)
                 self._send(build_html(rows, self._meta(t)), "text/html; charset=utf-8")
             elif self.path == "/api/report-key":
                 if not self._is_local():

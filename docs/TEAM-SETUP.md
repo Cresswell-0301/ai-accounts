@@ -138,7 +138,12 @@ reports wait in `~/.ai-purpose-queue.jsonl` and are sent after your next session
 ## Questions
 
 - **Can others see my prompts or code?** No. Only account email, purpose, project folder name,
-  token counts and session length are sent.
+  token counts, session length and the account's limit reading (used %, renew time) are sent.
+  No sign-in token is ever sent.
+- **What does "↑ reported" on a row mean?** That row's weekly limit and renew time came from your
+  Mac's report, because it was newer than the dashboard's own reading. Reports keep a row current
+  even when the dashboard Mac can't read that account itself. Already installed? Run the install
+  command again to get this.
 - **Will it slow down or break Claude Code?** No. It runs once after a session ends, gives up after
   5 seconds, and never blocks the session.
 - **Why are the token numbers so big?** They include cached context, which Claude rereads on every

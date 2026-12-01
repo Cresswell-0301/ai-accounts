@@ -35,3 +35,4 @@ __pycache__/
 /.reports.jsonl.tmp
 /.tunnel-url
 /tunnel.log
+.pushed-limits.json

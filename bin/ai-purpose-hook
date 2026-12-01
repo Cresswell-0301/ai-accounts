@@ -68,6 +68,10 @@ def main():
                              c.account_at(cfg, (account or "unknown").lower()))
     # the limit reading belongs to the account signed in now
     mine = [r for r in parts if r["account"] == (account or "").lower()]
+    if mine:
+        # a fresh reading when this Mac can get one; Claude Code's own cache only refreshes when
+        # someone opens its usage panel, so it can be days old
+        usage_cache = c.fresh_usage(cfg) or usage_cache
     if mine and isinstance(usage_cache, dict):
         mine[-1]["usage_cache"] = usage_cache
     if os.environ.get("AI_PURPOSE_DEBUG"):

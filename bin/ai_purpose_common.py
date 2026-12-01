@@ -152,6 +152,53 @@ def claude_account(config_dir=None):
     return None, None
 
 
+def _claude_token(config_dir=None):
+    """This Mac's own Claude access token, read locally. It is only used to ask Anthropic for this
+    account's usage; it is never sent to the dashboard."""
+    import subprocess
+    real = os.path.realpath(os.path.expanduser(config_dir or "~/.claude"))
+    default = real == os.path.realpath(os.path.join(HOME, ".claude"))
+    try:
+        with open(os.path.join(real, ".credentials.json")) as f:          # Windows / Linux
+            tok = (json.load(f).get("claudeAiOauth") or {})
+            if tok.get("accessToken"):
+                return tok
+    except Exception:
+        pass
+    if os.name == "nt":
+        return None
+    svc = "Claude Code-credentials" if default else \
+        "Claude Code-credentials-%s" % hashlib.sha256(real.encode()).hexdigest()[:8]
+    try:
+        r = subprocess.run(["security", "find-generic-password", "-s", svc, "-w"],
+                           capture_output=True, text=True, timeout=8)
+        if r.returncode == 0:
+            return json.loads(r.stdout).get("claudeAiOauth") or None
+    except Exception:
+        pass
+    return None
+
+
+def fresh_usage(config_dir=None):
+    """The account's current limits straight from Anthropic, in the same shape Claude Code caches
+    them (so the dashboard reads both alike). None when there is no usable token."""
+    tok = _claude_token(config_dir) or {}
+    at = tok.get("accessToken")
+    if not at or (tok.get("expiresAt") and tok["expiresAt"] / 1000 < time.time()):
+        return None
+    req = urllib.request.Request("https://api.anthropic.com/api/oauth/usage", headers={
+        "Authorization": "Bearer " + at, "anthropic-beta": "oauth-2025-04-20", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=8) as r:
+            doc = json.loads(r.read().decode())
+    except Exception:
+        return None
+    u = doc.get("utilization") or doc
+    if not isinstance(u, dict) or not u:
+        return None
+    return {"utilization": u, "fetchedAtMs": int(time.time() * 1000)}
+
+
 def mark_account(config_dir=None):
     """Note the signed-in account if it changed. Run on every prompt, so a switch mid-session is seen."""
     em, _ = claude_account(config_dir)

@@ -582,7 +582,18 @@ function purposeColor(p) {
 }
 function purposeCell(r, weekPct) {
   const all = (META && META.purposes && META.purposes[r.tool]) || {};
-  const by = all[String(r.email || "").toLowerCase()] || {};
+  const hourly = all[String(r.email || "").toLowerCase()] || {};
+  // count from this account's own weekly reset: the window that renews at its renew time
+  const wins = (r.limits && r.limits.windows) || [];
+  const wkWin = wins.find(w => ["weekly_all", "seven_day", "weekly"].indexOf(w.kind) >= 0);
+  const now = Date.now() / 1000;
+  let since = now - 7 * 86400;
+  if (wkWin && wkWin.resets) since = wkWin.resets > now ? wkWin.resets - 7 * 86400 : wkWin.resets;
+  const by = {};
+  Object.keys(hourly).forEach(p => {
+    const h = hourly[p] || {};
+    Object.keys(h).forEach(t => { if (+t + 3600 > since) by[p] = (by[p] || 0) + h[t]; });
+  });
   const parts = Object.keys(by).map(k => [k, by[k]]).filter(x => x[1] > 0).sort((x, y) => y[1] - x[1]);
   const total = parts.reduce((s, x) => s + x[1], 0);
   if (!total) return '<td class="purp"><span class="pnone">No reports yet. The purpose hook isn\u2019t installed on that Mac.</span></td>';
@@ -2704,9 +2715,10 @@ def updates_page():
 
 
 def purposes_week():
-    """{tool: {email: {purpose: tokens}}} for reports that ended in the last 7 days."""
+    """{tool: {email: {purpose: {hour_epoch: tokens}}}} for reports that ended in the last 8 days.
+    Hourly, so the page can count from each account's own weekly reset rather than a rolling 7 days."""
     import datetime
-    cut = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=7)
+    cut = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=8)
     out = {"claude": {}, "codex": {}}
     with _reports_guard:
         reps = _read_reports()
@@ -2716,9 +2728,9 @@ def purposes_week():
             continue
         acct = str(r.get("account") or "").lower()
         n = int(r.get("tokens_in") or 0) + int(r.get("tokens_out") or 0)
-        by = out[r["tool"]].setdefault(acct, {})
-        p = r.get("purpose") or "untagged"
-        by[p] = by.get(p, 0) + n
+        hr = str(int(t.timestamp()) // 3600 * 3600)
+        by = out[r["tool"]].setdefault(acct, {}).setdefault(r.get("purpose") or "untagged", {})
+        by[hr] = by.get(hr, 0) + n
     return out
 
 

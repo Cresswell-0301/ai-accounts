@@ -572,7 +572,7 @@ const FREE_RESET_OVER = Date.parse("2026-10-23T00:00:00+08:00");  // after this 
 const IS_HOST = ["127.0.0.1", "localhost", "[::1]"].indexOf(location.hostname) >= 0 && !!(META && META.isLocal);
 
 // ── "Used on (this week)" column ─────────────────────────────────────────────
-const PURPOSE_COLORS = { development: "#4f8cff", testing: "#f5a524", review: "#a46cf5", docs: "#2fb67c", untagged: "#6b6b6b" };
+const PURPOSE_COLORS = { development: "#4f8cff", testing: "#f5a524", review: "#a46cf5", docs: "#2fb67c", fix: "#f04f5e", research: "#3ab7c4", untagged: "#6b6b6b" };
 function purposeColor(p) {
   if (PURPOSE_COLORS[p]) return PURPOSE_COLORS[p];
   let h = 0; for (let i = 0; i < p.length; i++) h = (h * 31 + p.charCodeAt(i)) >>> 0;

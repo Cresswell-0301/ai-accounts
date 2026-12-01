@@ -84,11 +84,16 @@ Use the team's shared names so the dashboard groups them together:
 
 | Purpose | Use it for |
 |---|---|
-| `development` | building features, fixing bugs |
+| `development` | building new features |
+| `fix` | fixing bugs, errors, broken things |
 | `testing` | writing or running tests, QA, UAT |
 | `review` | code review, PR checks |
 | `docs` | writing documents, specs, reports |
 | `research` | exploring, reading, prototypes |
+
+**Or let it decide:** `echo auto > ~/.ai-purpose` makes every untagged session pick one of
+these from what it did (ran tests → testing, read PRs → review, edited docs → docs, changed
+code for something broken → fix, other code changes → development, only read → research).
 
 A purpose is lowercase letters, numbers and `-` only, up to 32 characters.
 

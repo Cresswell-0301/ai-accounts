@@ -41,6 +41,9 @@ TEST_RE = re.compile(r"\b(vitest|jest|pytest|playwright|cypress|mocha|go test|ca
                      r"npm (run )?test|pnpm (run )?test|yarn test|nx run \S+:(test|e2e)|test:e2e|\.spec\.|\.test\.)", re.I)
 REVIEW_RE = re.compile(r"\b(gh pr (view|diff|review|checks)|review-pr|audit-pr|code-review|/review|git diff|git log)", re.I)
 REVIEW_ASK = re.compile(r"\b(review|audit|check (this|the) pr|is .* ready to merge)\b", re.I)
+FIX_ASK = re.compile(r"\b(fix|fixed|fixing|bug|bugs|error|errors|broken|crash|crashes|not working|doesn'?t work|failing|fails|regression|hotfix|issue)\b", re.I)
+BUILD_ASK = re.compile(r"\b(add|build|create|implement|new feature|feature|make it|support)\b", re.I)
+FIX_CMD = re.compile(r"git commit[^\n]*-m\s*['\"]?(fix|hotfix)", re.I)
 TEST_ASK = re.compile(r"\b(test|testing|qa|uat|retest|reproduce)\b", re.I)
 DOC_EXT = (".md", ".mdx", ".txt", ".rst", ".docx", ".adoc")
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"}
@@ -51,8 +54,8 @@ def classify(path):
     """Guess the purpose from what the session DID, read locally from its transcript.
     Nothing here leaves this Mac; only the resulting word is reported.
     Signals: test runners run -> testing; PR/diff reading with few edits -> review;
-    edits only to docs -> docs; code edits -> development; reading only -> research."""
-    n = {"test": 0, "review": 0, "edit_code": 0, "edit_doc": 0, "read": 0, "ask_test": 0, "ask_review": 0}
+    edits only to docs -> docs; code edits -> fix (asks about something broken) or development; reading only -> research."""
+    n = {"test": 0, "review": 0, "edit_code": 0, "edit_doc": 0, "read": 0, "ask_test": 0, "ask_review": 0, "ask_fix": 0, "ask_build": 0, "fix_commit": 0}
     try:
         with open(path, errors="replace") as f:
             for line in f:
@@ -71,6 +74,10 @@ def classify(path):
     if edits and n["edit_doc"] >= 0.7 * edits:
         return "docs"
     if n["edit_code"]:
+        # code was changed: a bug fix when the asks were about something broken
+        # (or it was committed as "fix: ..."), otherwise new work.
+        if n["fix_commit"] or n["ask_fix"] > n["ask_build"]:
+            return "fix"
         return "development"
     if n["read"] or n["review"]:
         return "research"
@@ -115,6 +122,8 @@ def _scan(o, n, depth):
                 n["test"] += 1
             if REVIEW_RE.search(cmd):
                 n["review"] += 1
+            if FIX_CMD.search(cmd):
+                n["fix_commit"] += 1
         return
     if o.get("role") == "user" or t in ("user_message",):
         c = o.get("content", o.get("message", ""))
@@ -124,6 +133,8 @@ def _scan(o, n, depth):
                 n["ask_test"] += 1
             if REVIEW_ASK.search(txt):
                 n["ask_review"] += 1
+            n["ask_fix"] += len(FIX_ASK.findall(txt))
+            n["ask_build"] += len(BUILD_ASK.findall(txt))
     for v in o.values():
         if isinstance(v, (dict, list)):
             _scan(v, n, depth + 1)

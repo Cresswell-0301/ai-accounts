@@ -394,6 +394,9 @@ function cell(w) {
 // known reason), fresh, nodata.
 function rowState(r) {
   const L = r.limits || {};
+  // A reported-only account is read from what its own Mac sends, not polled here, so an old reading is
+  // expected: never "dead" or "stale" (dimmed), and never "fresh", so it is never the "use first" pick.
+  if (r.reportedOnly) return { kind: "reported", mins: L.as_of ? (Date.now() / 1000 - L.as_of) / 60 : null };
   const err = String(L.error || "");
   if (err.indexOf("re-login") >= 0 || err.indexOf("invalid_grant") >= 0 || err.indexOf("not signed in") >= 0)
     return { kind: "dead", mins: null };
@@ -421,7 +424,8 @@ function sectionSync(rows) {
   // one capped account makes the header read "1d ago" while 6 accounts are live.
   // Exclude the behind ones, COUNT them, and show the oldest of the rest so a
   // genuinely drifting account still surfaces. All behind => newest success.
-  const withData = rows.filter(r => r.limits && (r.limits.windows || []).length && r.limits.as_of);
+  // Reported-only rows are not polled by this Mac, so they never move the section clock or its "behind" count.
+  const withData = rows.filter(r => !r.reportedOnly && r.limits && (r.limits.windows || []).length && r.limits.as_of);
   if (!withData.length) return "";
   const isBehind = (r) => {
     const k = rowState(r).kind;
@@ -653,6 +657,10 @@ function ago(t) {
 // never mere age: an account that is just a day behind is not signed out.
 function pushedTag(r) {
   const L = r.limits || {};
+  if (r.reportedOnly) {
+    const age = L.as_of ? " · reading " + ago(L.as_of) : "";
+    return ' <span class="pushd" title="Not signed in on this dashboard. Its limit, renew time and usage all come from the purpose reports its own Mac sends.">↑ reports only' + age + "</span>";
+  }
   if (!L.pushed) return "";
   return ' <span class="pushd" title="Limit and renew time came from the Mac that used this account via its purpose report, because it is newer than the reading this dashboard has.">\u2191 reported</span>';
 }
@@ -697,6 +705,8 @@ function rtime(w, kind) {
 }
 
 function actions(r) {
+  // Nothing is signed in here for a reported-only account: no profile to sign in, remove or suggest.
+  if (r.reportedOnly) return '<td class="actcell"></td>';
   const signed = !!r.email;
   return `<td class="actcell"><span class="actbtns"><button class="icon" data-tool="${r.tool}" data-name="${r.label}" title="${signed ? "Re-sign in" : "Sign in"} ${r.label}" aria-label="${signed ? "Re-sign in" : "Sign in"} ${r.label}">${SIGNIN}</button><button class="icon danger" title="Remove ${r.label}" aria-label="Remove ${r.label}" data-del-tool="${r.tool}" data-del-name="${r.label}">${TRASH}</button>${incBox(r)}</span>
     <div class="authlink" id="lk-${r.tool}-${r.label}"></div></td>`;

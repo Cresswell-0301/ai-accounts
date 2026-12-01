@@ -2427,9 +2427,15 @@ def save_report(rec):
             if r.get("session") == rec["session"]:
                 return True
             so = rec.get("split_of")
-            # the unsplit report of the same session, or a part no longer in this split
-            return bool(so) and (r.get("session") == so or
-                                 (str(r.get("session", "")).startswith(so + ":") and r.get("purpose") not in rec["parts"]))
+            if not so:
+                return False
+            rs = str(r.get("session", ""))
+            # a part of this same split that is no longer in it
+            if rs == so or (rs.startswith(so + ":") and r.get("purpose") not in rec["parts"]):
+                return True
+            # older whole-session reports of the same session (before reports were cut by period)
+            base = so.split("@")[0]
+            return "@" not in rs and (rs == base or rs.startswith(base + ":"))
         if any(superseded(r) for r in old):
             keep = [r for r in old if not superseded(r)] + [rec]
             tmp = REPORTS_FILE + ".tmp"
@@ -2774,7 +2780,7 @@ ORDER_FILE = os.path.join(ROOT, ".order.json")               # the row order the
 # Reporter files a colleague's Mac downloads through /install.sh (no git clone needed).
 # Only these exact paths are served from /client/; they hold no secrets.
 CLIENT_FILES = ("bin/ai-purpose-hook", "bin/ai-purpose-set", "bin/ai_purpose_common.py",
-                "bin/codex-purpose", "bin/ai-purpose-install", "commands/purpose.md")
+                "bin/codex-purpose", "bin/ai-purpose-install", "bin/ai-purpose-tick", "commands/purpose.md")
 INSTALL_SH = r'''#!/bin/bash
 # AI Usage Tracker: reporter setup. Usage: curl -fsSL __BASE__/install.sh | bash -s -- --key KEY
 set -e
@@ -2784,7 +2790,7 @@ mkdir -p "$DIR/bin" "$DIR/commands"
 for f in __FILES__; do
   curl -fsSL "__BASE__/client/$f" -o "$DIR/$f.tmp" && mv "$DIR/$f.tmp" "$DIR/$f"
 done
-chmod +x "$DIR"/bin/ai-purpose-hook "$DIR"/bin/ai-purpose-set "$DIR"/bin/codex-purpose "$DIR"/bin/ai-purpose-install
+chmod +x "$DIR"/bin/ai-purpose-hook "$DIR"/bin/ai-purpose-set "$DIR"/bin/codex-purpose "$DIR"/bin/ai-purpose-install "$DIR"/bin/ai-purpose-tick
 echo "Downloaded the reporter to $DIR"
 "$DIR/bin/ai-purpose-install" --url "__BASE__" "$@"
 '''

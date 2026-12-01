@@ -7,6 +7,32 @@ REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 HOOK = os.path.join(REPO, "bin", "ai-purpose-hook")
 CMD_SRC = os.path.join(REPO, "commands", "purpose.md")
 MARK = "ai-purpose-hook"
+TICK = os.path.join(REPO, "bin", "ai-purpose-tick")
+AGENT = "local.ai-purpose.tick"
+PLIST = os.path.expanduser("~/Library/LaunchAgents/%s.plist" % AGENT)
+DIRS = os.path.expanduser("~/.ai-purpose-dirs")
+
+
+def agent_plist():
+    """Monday 09:00 and Monday-Friday 18:00, the dashboard's schedule. launchd runs a missed time on wake."""
+    times = [(1, 9)] + [(d, 18) for d in range(1, 6)]
+    cal = "".join("<dict><key>Weekday</key><integer>%d</integer><key>Hour</key><integer>%d</integer>"
+                  "<key>Minute</key><integer>0</integer></dict>" % t for t in times)
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+            '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>'
+            '<key>Label</key><string>%s</string>'
+            '<key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>%s</string></array>'
+            '<key>StartCalendarInterval</key><array>%s</array>'
+            '<key>StandardErrorPath</key><string>/dev/null</string><key>StandardOutPath</key><string>/dev/null</string>'
+            '</dict></plist>\n' % (AGENT, TICK, cal))
+
+
+def load_agent(on):
+    import subprocess
+    uid = str(os.getuid())
+    subprocess.run(["launchctl", "bootout", "gui/" + uid, PLIST], capture_output=True)
+    if on:
+        subprocess.run(["launchctl", "bootstrap", "gui/" + uid, PLIST], capture_output=True)
 
 
 def main():
@@ -37,8 +63,21 @@ def main():
     groups = hooks.get("SessionEnd", [])
     kept = [g for g in groups if not any(MARK in (h.get("command") or "") for h in g.get("hooks", []))]
     had = len(kept) != len(groups)
+    # UserPromptSubmit + SessionStart note which account is signed in, so a switch is attributed right
+    MARK_EVENTS = ("UserPromptSubmit", "SessionStart")
+    kept_mark = {ev: [g for g in hooks.get(ev, []) if not any(MARK in (h.get("command") or "") for h in g.get("hooks", []))]
+                 for ev in MARK_EVENTS}
+
+    def set_marks(on):
+        for ev in MARK_EVENTS:
+            gs = kept_mark[ev] + ([{"hooks": [{"type": "command", "command": HOOK + " --mark", "timeout": 5}]}] if on else [])
+            if gs:
+                hooks[ev] = gs
+            else:
+                hooks.pop(ev, None)
 
     if a.uninstall:
+        set_marks(False)
         if had:
             if kept:
                 hooks["SessionEnd"] = kept
@@ -48,6 +87,7 @@ def main():
                 s.pop("hooks", None)
         plan = [("remove SessionEnd hook from " + settings) if had else "hook not in " + settings,
                 "remove " + cmd_dst if os.path.exists(cmd_dst) else cmd_dst + " absent",
+                "remove scheduled send " + PLIST,
                 "keep " + conf + " and ~/.ai-purpose-queue.jsonl (delete by hand if wanted)"]
     else:
         url = a.url
@@ -65,9 +105,12 @@ def main():
             sys.exit("url and key are required")
         entry = {"type": "command", "command": HOOK, "timeout": 15}
         hooks["SessionEnd"] = kept + [{"hooks": [entry]}]
+        set_marks(True)
         plan = ["write %s (mode 600) url=%s key=%s" % (conf, url or "<ask>", "<set>" if key else "<ask>"),
                 "copy %s -> %s" % (CMD_SRC, cmd_dst),
-                ("replace" if had else "add") + " SessionEnd hook %s in %s" % (HOOK, settings)]
+                ("replace" if had else "add") + " SessionEnd hook %s in %s" % (HOOK, settings),
+                "note the signed-in account on UserPromptSubmit + SessionStart (%s --mark)" % HOOK,
+                "scheduled send %s: Mon 09:00 + Mon-Fri 18:00 (%s)" % (PLIST, TICK)]
 
     for p in plan:
         say(p)
@@ -88,6 +131,9 @@ def main():
     if a.uninstall:
         if os.path.exists(cmd_dst):
             os.remove(cmd_dst)
+        if os.path.exists(PLIST):
+            load_agent(False)
+            os.remove(PLIST)
     else:
         fd = os.open(conf, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
@@ -98,6 +144,18 @@ def main():
             txt = f.read().replace("__AI_PURPOSE_BIN__", os.path.join(REPO, "bin"))
         with open(cmd_dst, "w") as f:
             f.write(txt)
+        if os.path.realpath(cdir) != os.path.realpath(os.path.expanduser("~/.claude")):
+            try:
+                known = [l.strip() for l in open(DIRS) if l.strip()]
+            except OSError:
+                known = []
+            if cdir not in known:
+                with open(DIRS, "a") as f:
+                    f.write(cdir + "\n")
+        os.makedirs(os.path.dirname(PLIST), exist_ok=True)
+        with open(PLIST, "w") as f:
+            f.write(agent_plist())
+        load_agent(True)
     print("done")
 
 

@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Scheduled send (Monday 09:00 and weekdays 18:00, via a LaunchAgent): report every Claude Code
+session and Codex run touched since the last send, open ones included, cut into the same periods
+the dashboard saves. Resending a period replaces it, so running this extra times is harmless.
+Always exits 0."""
+import glob, importlib.machinery, importlib.util, json, os, subprocess, sys, time
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import ai_purpose_common as c
+
+STATE = os.path.join(c.HOME, ".ai-purpose-tick")
+DIRS = os.path.join(c.HOME, ".ai-purpose-dirs")      # extra Claude profiles, written by the installer
+
+
+def claude_dirs():
+    out = [os.path.expanduser("~/.claude")]
+    try:
+        out += [l.strip() for l in open(DIRS) if l.strip()]
+    except OSError:
+        pass
+    return [d for i, d in enumerate(out) if d not in out[:i] and os.path.isdir(d)]
+
+
+def first_cwd(path):
+    try:
+        with open(path, errors="replace") as f:
+            for i, line in enumerate(f):
+                if '"cwd"' in line:
+                    v = json.loads(line).get("cwd")
+                    if v:
+                        return v
+                if i > 200:
+                    break
+    except Exception:
+        pass
+    return c.HOME
+
+
+def main():
+    now = time.time()
+    try:
+        since = float(open(STATE).read().strip()) - 3600       # an hour of overlap; resends are harmless
+    except Exception:
+        since = now - 8 * 86400
+    hook = os.path.join(HERE, "ai-purpose-hook")
+    for d in claude_dirs():
+        env = dict(os.environ)
+        if d != os.path.expanduser("~/.claude"):
+            env["CLAUDE_CONFIG_DIR"] = d
+        else:
+            env.pop("CLAUDE_CONFIG_DIR", None)
+        for tp in glob.glob(os.path.join(d, "projects", "*", "*.jsonl")):
+            try:
+                if os.path.getmtime(tp) < since:
+                    continue
+            except OSError:
+                continue
+            sid = os.path.basename(tp)[:-6]
+            payload = json.dumps({"session_id": sid, "transcript_path": tp, "cwd": first_cwd(tp)})
+            try:
+                subprocess.run([sys.executable, hook], input=payload.encode(), env=env, timeout=120,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                pass
+    # Codex: every rollout touched since the last send (not only runs started through the wrapper)
+    try:
+        ldr = importlib.machinery.SourceFileLoader("codex_purpose", os.path.join(HERE, "codex-purpose"))
+        spec = importlib.util.spec_from_loader("codex_purpose", ldr)
+        cp = importlib.util.module_from_spec(spec)
+        ldr.exec_module(cp)
+        home = os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex")
+        for fp in glob.glob(os.path.join(home, "sessions", "**", "rollout-*.jsonl"), recursive=True):
+            try:
+                if os.path.getmtime(fp) >= since:
+                    cp.report_file(home, fp)
+            except Exception:
+                pass
+    except Exception:
+        pass
+    c.send_with_queue(None)                                   # flush anything queued
+    try:
+        with open(STATE, "w") as f:
+            f.write(str(now))
+    except OSError:
+        pass
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        pass
+    sys.exit(0)

@@ -22,7 +22,11 @@ def report_run(home, start, cwd):
              if os.path.getmtime(p) >= start - 2]
     if not files:
         return
-    newest = max(files, key=os.path.getmtime)
+    report_file(home, max(files, key=os.path.getmtime), cwd, start)
+
+
+def report_file(home, newest, cwd=None, start=None):
+    cwd = cwd or c.HOME
     sid, total, first, last, rl_event = None, None, None, None, None
     with open(newest, errors="replace") as f:
         for line in f:
@@ -58,9 +62,17 @@ def report_run(home, start, cwd):
         "session": sid or os.path.basename(newest)[:-6],
         "ended": last.astimezone().isoformat(timespec="seconds") if last else c.iso_now(),
     }
-    if rl_event:
-        report["rate_limits_event"] = rl_event
-    c.send_with_queue(report)
+    send_codex(report, newest, rl_event)
+
+
+def send_codex(report, path, rl_event=None):
+    """Cut a Codex run into schedule periods, one purpose for the whole run."""
+    parts = c.period_reports(report, report["session"], c.codex_records(path), report["purpose"])
+    rl_event = rl_event or c.codex_rate_event(path)
+    if parts and rl_event:
+        parts[-1]["rate_limits_event"] = rl_event
+    for r in parts or [report]:
+        c.send_with_queue(r)
 
 
 def main():

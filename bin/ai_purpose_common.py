@@ -1,9 +1,10 @@
 """Shared helpers for ai-purpose-hook and codex-purpose (Python 3 stdlib only)."""
 import hashlib, json, os, re, time, urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta, time as dtime
 
 HOME = os.path.expanduser("~")
 QUEUE = os.path.join(HOME, ".ai-purpose-queue.jsonl")
+ACCOUNT_LOG = os.path.join(HOME, ".ai-purpose-accounts.log")     # when each Claude profile switched account
 OVERRIDE_DIR = os.path.join(HOME, ".ai-purpose-override")
 PURPOSE_RE = re.compile(r"^[a-z0-9-]{1,32}$")
 
@@ -86,12 +87,12 @@ def _is_ask(e):
     return txt if txt and not txt.startswith("<") else None
 
 
-def split_by_purpose(path):
-    """{purpose: [tokens_in, tokens_out]} for a Claude transcript, each request (a typed message and
-    the work after it) labelled on its own. A request with no clear signal takes the label of the
-    one before it. Nothing here leaves this Mac; only the words and totals are reported."""
+def message_records(path):
+    """[(timestamp, purpose, tokens_in, tokens_out)] per assistant message of a Claude transcript,
+    each request (a typed message and the work after it) labelled on its own. A request with no
+    clear signal takes the label of the one before it."""
     segs, cur = [], None
-    usage, owner = {}, {}
+    usage, owner, when = {}, {}, {}
     try:
         with open(path, errors="replace") as f:
             for line in f:
@@ -100,32 +101,203 @@ def split_by_purpose(path):
                 except Exception:
                     continue
                 if _is_ask(e) is not None or cur is None:
-                    cur = {"n": _new_counts(), "ids": []}
+                    cur = {"n": _new_counts()}
                     segs.append(cur)
                 _scan(e, cur["n"], 0)
                 m = e.get("message") if e.get("type") == "assistant" else None
                 if isinstance(m, dict) and isinstance(m.get("usage"), dict):
                     k = m.get("id") or e.get("uuid")
-                    usage[k] = m["usage"]
+                    usage[k] = m["usage"]                      # last copy per id wins
                     if k not in owner:
                         owner[k] = len(segs) - 1
+                        when[k] = parse_ts(e.get("timestamp") or "")
     except Exception:
-        return {}
-    out, prev = {}, None
-    labels = []
+        return []
+    labels, prev = [], None
     for sg in segs:
         lab = _decide(sg["n"]) or prev
         labels.append(lab)
         prev = lab or prev
     first = next((l for l in labels if l), "untagged")
+    out = []
     for k, u in usage.items():
-        lab = labels[owner[k]] or first
         tin = int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0) \
             + int(u.get("cache_read_input_tokens") or 0)
-        a = out.setdefault(lab, [0, 0])
-        a[0] += tin
-        a[1] += int(u.get("output_tokens") or 0)
+        out.append((when.get(k), labels[owner[k]] or first, tin, int(u.get("output_tokens") or 0)))
     return out
+
+
+def split_by_purpose(path):
+    """{purpose: [tokens_in, tokens_out]} for a whole Claude transcript."""
+    out = {}
+    for _ts, lab, a, b in message_records(path):
+        x = out.setdefault(lab, [0, 0])
+        x[0] += a
+        x[1] += b
+    return out
+
+
+def claude_account(config_dir=None):
+    """(email, cachedUsageUtilization) of the account a Claude profile is signed in to now."""
+    paths = ([os.path.join(config_dir, ".claude.json")] if config_dir else []) + [os.path.join(HOME, ".claude.json")]
+    for p in paths:
+        try:
+            with open(p) as f:
+                cj = json.load(f)
+            em = (cj.get("oauthAccount") or {}).get("emailAddress")
+            if em:
+                return em.lower(), cj.get("cachedUsageUtilization")
+        except Exception:
+            pass
+    return None, None
+
+
+def mark_account(config_dir=None):
+    """Note the signed-in account if it changed. Run on every prompt, so a switch mid-session is seen."""
+    em, _ = claude_account(config_dir)
+    if not em:
+        return
+    key = os.path.realpath(config_dir or os.path.join(HOME, ".claude"))
+    last = None
+    for ts, e, k in account_log():
+        if k == key:
+            last = e
+    if last != em:
+        with open(ACCOUNT_LOG, "a") as f:
+            f.write("%d\t%s\t%s\n" % (time.time(), em, key))
+
+
+def account_log():
+    out = []
+    try:
+        with open(ACCOUNT_LOG) as f:
+            for line in f:
+                p = line.rstrip("\n").split("\t")
+                if len(p) == 3:
+                    out.append((float(p[0]), p[1], p[2]))
+    except Exception:
+        pass
+    return out
+
+
+def account_at(config_dir, current):
+    """A function ts -> account for this profile: the last account noted at or before ts. Before the
+    first note there is no record, so the account signed in now is used."""
+    key = os.path.realpath(config_dir or os.path.join(HOME, ".claude"))
+    tl = sorted((t, e) for t, e, k in account_log() if k == key)
+
+    def f(ts):
+        if ts is None or not tl:
+            return current
+        e = None
+        for t, em in tl:
+            if t <= ts.timestamp():
+                e = em
+            else:
+                break
+        return e or current
+    return f
+
+
+# ── Reporting periods (same schedule as the dashboard's saved updates) ──────────
+# Monday 09:00 and every weekday 18:00, local time. A period runs from one of those to the next,
+# so Mon 09:00 holds the weekend. Reports are cut per period, which makes a long session count in
+# the periods its work actually happened in, and makes resending the same period harmless.
+def _slot_times(day):
+    wd = day.weekday()
+    out = []
+    if wd == 0:
+        out.append(datetime.combine(day, dtime(9, 0)))
+    if wd <= 4:
+        out.append(datetime.combine(day, dtime(18, 0)))
+    return out
+
+
+def period_end(ts):
+    """The schedule time that closes the period holding ts (a local naive datetime)."""
+    d = ts.date()
+    for i in range(0, 9):
+        c = [x for x in _slot_times(d + timedelta(days=i)) if x >= ts]
+        if c:
+            return min(c)
+    return ts
+
+
+def period_reports(base, sid, records, explicit=None, account_fn=None):
+    """Reports for one session cut by period and purpose. records: [(aware ts, purpose, in, out)].
+    Each report id is <sid>@<period>:<purpose>; split_of/parts let the server drop parts that vanished."""
+    buckets = {}
+    for ts, lab, a, b in records:
+        if ts is None:
+            continue
+        loc = ts.astimezone().replace(tzinfo=None)
+        acct = account_fn(ts) if account_fn else base.get("account")
+        pe = (period_end(loc), acct)
+        bk = buckets.setdefault(pe, {"p": {}, "first": ts, "last": ts})
+        x = bk["p"].setdefault(explicit or lab, [0, 0])
+        x[0] += a
+        x[1] += b
+        bk["first"] = min(bk["first"], ts)
+        bk["last"] = max(bk["last"], ts)
+    out = []
+    for (pe, acct), bk in sorted(buckets.items(), key=lambda kv: (kv[0][0], str(kv[0][1]))):
+        so = "%s@%s" % (sid, pe.strftime("%Y%m%d%H%M"))
+        if acct != base.get("account"):
+            so += "~" + str(acct)
+        parts = sorted(bk["p"], key=lambda k: -sum(bk["p"][k]))
+        for i, lab in enumerate(parts):
+            a, b = bk["p"][lab]
+            r = dict(base, account=acct or base.get("account"), purpose=lab, tokens_in=a, tokens_out=b, session=so + ":" + lab,
+                     split_of=so, parts=parts,
+                     minutes=round((bk["last"] - bk["first"]).total_seconds() / 60, 2) if i == 0 else 0,
+                     ended=bk["last"].astimezone().isoformat(timespec="seconds"))
+            out.append(r)
+    return out
+
+
+def codex_records(path):
+    """[(ts, None, in, out)] token deltas between a Codex rollout's cumulative token_count events."""
+    out, prev = [], (0, 0)
+    try:
+        with open(path, errors="replace") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except Exception:
+                    continue
+                p = e.get("payload") or {}
+                tot = (p.get("info") or {}).get("total_token_usage") if p.get("type") == "token_count" else None
+                if not tot:
+                    continue
+                cur = (int(tot.get("input_tokens") or 0), int(tot.get("output_tokens") or 0))
+                if cur[0] < prev[0] or cur[1] < prev[1]:
+                    prev = (0, 0)
+                out.append((parse_ts(e.get("timestamp") or ""), None, cur[0] - prev[0], cur[1] - prev[1]))
+                prev = cur
+    except Exception:
+        pass
+    return out
+
+
+def codex_rate_event(path):
+    """The last limits reading in a Codex rollout, trimmed to limits + time."""
+    ev = None
+    try:
+        with open(path, errors="replace") as f:
+            for line in f:
+                if '"rate_limits"' not in line:
+                    continue
+                try:
+                    e = json.loads(line)
+                except Exception:
+                    continue
+                p = e.get("payload") or {}
+                rl = p.get("rate_limits") or (p.get("info") or {}).get("rate_limits")
+                if isinstance(rl, dict) and rl.get("primary"):
+                    ev = {"timestamp": e.get("timestamp"), "payload": {"rate_limits": rl}}
+    except Exception:
+        pass
+    return ev
 
 
 def classify(path):

@@ -62,6 +62,24 @@ def main():
     }
     if isinstance(usage_cache, dict):
         report["usage_cache"] = usage_cache
+    # No purpose set by hand: label each request in the session on its own and send one report per
+    # purpose, so a long session that built, tested and fixed shows all three.
+    if not c.explicit_purpose(cwd, first.timestamp() if first else None):
+        split = c.split_by_purpose(tpath)
+        if split:
+            parts = []
+            for i, (p, (a, b)) in enumerate(sorted(split.items(), key=lambda kv: -sum(kv[1]))):
+                r = dict(report, purpose=p, tokens_in=a, tokens_out=b, session=sid + ":" + p,
+                         split_of=sid, parts=list(split))
+                if i:
+                    r.pop("usage_cache", None)
+                    r["minutes"] = 0
+                parts.append(r)
+            if os.environ.get("AI_PURPOSE_DEBUG"):
+                sys.stderr.write(json.dumps(parts) + "\n")
+            for r in parts:
+                c.send_with_queue(r)
+            return
     if os.environ.get("AI_PURPOSE_DEBUG"):
         sys.stderr.write(json.dumps(report) + "\n")
     c.send_with_queue(report)

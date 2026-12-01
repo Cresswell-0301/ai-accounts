@@ -31,8 +31,8 @@ def cwd_key(cwd):
 def resolve_purpose(cwd, session_start_epoch=None, transcript=None):
     """(a) /purpose override newer than session start, (b) nearest .ai-purpose,
     (c) worked out from the session itself (classify). A file that says "auto" means (c)."""
-    p = _explicit_purpose(cwd, session_start_epoch)
-    if p and p != "auto":
+    p = explicit_purpose(cwd, session_start_epoch)
+    if p:
         return p
     return classify(transcript) if transcript else "untagged"
 
@@ -50,12 +50,48 @@ EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"}
 READ_TOOLS = {"Read", "Grep", "Glob", "WebSearch", "WebFetch", "Agent", "Task"}
 
 
-def classify(path):
-    """Guess the purpose from what the session DID, read locally from its transcript.
-    Nothing here leaves this Mac; only the resulting word is reported.
-    Signals: test runners run -> testing; PR/diff reading with few edits -> review;
-    edits only to docs -> docs; code edits -> fix (asks about something broken) or development; reading only -> research."""
-    n = {"test": 0, "review": 0, "edit_code": 0, "edit_doc": 0, "read": 0, "ask_test": 0, "ask_review": 0, "ask_fix": 0, "ask_build": 0, "fix_commit": 0}
+def _new_counts():
+    return {"test": 0, "review": 0, "edit_code": 0, "edit_doc": 0, "read": 0, "ask_test": 0,
+            "ask_review": 0, "ask_fix": 0, "ask_build": 0, "fix_commit": 0}
+
+
+def _decide(n):
+    edits = n["edit_code"] + n["edit_doc"]
+    # testing only when running tests is what the work mostly WAS, not a check after building
+    if n["test"] >= 2 and n["test"] >= 2 * max(1, n["edit_code"]) or (n["ask_test"] and n["test"] >= 1 and not n["edit_code"]):
+        return "testing"
+    if (n["review"] >= 2 or n["ask_review"]) and n["edit_code"] <= max(1, n["review"] // 3):
+        return "review"
+    if edits and n["edit_doc"] >= 0.7 * edits:
+        return "docs"
+    if n["edit_code"]:
+        if n["fix_commit"] or n["ask_fix"] > n["ask_build"]:
+            return "fix"
+        return "development"
+    if n["ask_test"] and n["test"]:
+        return "testing"
+    if n["read"] or n["review"]:
+        return "research"
+    return None
+
+
+def _is_ask(e):
+    """A real typed request (not a tool result, command wrapper or hook text)."""
+    if e.get("type") not in ("user", "user_message") and (e.get("payload") or {}).get("type") != "user_message":
+        return None
+    m = e.get("message") or e.get("payload") or {}
+    c = m.get("content", m.get("message", "")) if isinstance(m, dict) else ""
+    txt = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c if isinstance(x, dict) and x.get("type") == "text") if isinstance(c, list) else ""
+    txt = txt.strip()
+    return txt if txt and not txt.startswith("<") else None
+
+
+def split_by_purpose(path):
+    """{purpose: [tokens_in, tokens_out]} for a Claude transcript, each request (a typed message and
+    the work after it) labelled on its own. A request with no clear signal takes the label of the
+    one before it. Nothing here leaves this Mac; only the words and totals are reported."""
+    segs, cur = [], None
+    usage, owner = {}, {}
     try:
         with open(path, errors="replace") as f:
             for line in f:
@@ -63,25 +99,51 @@ def classify(path):
                     e = json.loads(line)
                 except Exception:
                     continue
-                _scan(e, n, 0)
+                if _is_ask(e) is not None or cur is None:
+                    cur = {"n": _new_counts(), "ids": []}
+                    segs.append(cur)
+                _scan(e, cur["n"], 0)
+                m = e.get("message") if e.get("type") == "assistant" else None
+                if isinstance(m, dict) and isinstance(m.get("usage"), dict):
+                    k = m.get("id") or e.get("uuid")
+                    usage[k] = m["usage"]
+                    if k not in owner:
+                        owner[k] = len(segs) - 1
+    except Exception:
+        return {}
+    out, prev = {}, None
+    labels = []
+    for sg in segs:
+        lab = _decide(sg["n"]) or prev
+        labels.append(lab)
+        prev = lab or prev
+    first = next((l for l in labels if l), "untagged")
+    for k, u in usage.items():
+        lab = labels[owner[k]] or first
+        tin = int(u.get("input_tokens") or 0) + int(u.get("cache_creation_input_tokens") or 0) \
+            + int(u.get("cache_read_input_tokens") or 0)
+        a = out.setdefault(lab, [0, 0])
+        a[0] += tin
+        a[1] += int(u.get("output_tokens") or 0)
+    return out
+
+
+def classify(path):
+    """One word for a whole run (used for Codex): the purpose with the most tokens."""
+    sp = split_by_purpose(path)
+    if sp:
+        return max(sp, key=lambda k: sum(sp[k]))
+    n = _new_counts()
+    try:
+        with open(path, errors="replace") as f:
+            for line in f:
+                try:
+                    _scan(json.loads(line), n, 0)
+                except Exception:
+                    pass
     except Exception:
         return "untagged"
-    edits = n["edit_code"] + n["edit_doc"]
-    if n["test"] >= 3 and n["test"] >= n["edit_code"] or (n["ask_test"] >= 3 and n["test"] >= 1):
-        return "testing"
-    if (n["review"] >= 2 or n["ask_review"] >= 2) and n["edit_code"] <= max(2, n["review"] // 2):
-        return "review"
-    if edits and n["edit_doc"] >= 0.7 * edits:
-        return "docs"
-    if n["edit_code"]:
-        # code was changed: a bug fix when the asks were about something broken
-        # (or it was committed as "fix: ..."), otherwise new work.
-        if n["fix_commit"] or n["ask_fix"] > n["ask_build"]:
-            return "fix"
-        return "development"
-    if n["read"] or n["review"]:
-        return "research"
-    return "untagged"
+    return _decide(n) or "untagged"
 
 
 def _cmd_text(x):
@@ -138,6 +200,12 @@ def _scan(o, n, depth):
     for v in o.values():
         if isinstance(v, (dict, list)):
             _scan(v, n, depth + 1)
+
+
+def explicit_purpose(cwd, session_start_epoch=None):
+    """A purpose the person set (/purpose or a .ai-purpose file), or None for 'work it out'."""
+    p = _explicit_purpose(cwd, session_start_epoch)
+    return p if p and p != "auto" else None
 
 
 def _explicit_purpose(cwd, session_start_epoch=None):

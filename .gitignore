@@ -36,3 +36,4 @@ __pycache__/
 /.tunnel-url
 /tunnel.log
 .pushed-limits.json
+.updates/

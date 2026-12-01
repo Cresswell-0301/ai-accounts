@@ -314,7 +314,7 @@ color:var(--mut);font-weight:600;margin-bottom:5px}
 .pushd{color:#4f8cff;font-size:10.5px;margin-left:4px}
 </style></head><body><div class="wrap">
 <div class="pagehead">
-  <div class="titlewrap"><h1>AI Usage</h1><div class="sub" id="sub"></div></div>
+  <div class="titlewrap"><h1>AI Usage</h1> <a href="/updates" style="font-size:12px;color:#7aa7ff;margin-left:6px">Updates</a><div class="sub" id="sub"></div></div>
   <button id="sync" class="small" title="Refresh every account now">Sync now</button>
 </div>
 
@@ -2387,7 +2387,16 @@ def validate_report(b):
     return {"tool": tool, "account": acct.strip().lower(), "purpose": purpose,
             "project": project[:100], "tokens_in": nums["tokens_in"], "tokens_out": nums["tokens_out"],
             "minutes": mins, "session": sess.strip(), "ended": ended.isoformat(),
-            "received": datetime.datetime.now(datetime.timezone.utc).isoformat()}, None
+            "received": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            **_split_fields(b)}, None
+
+
+def _split_fields(b):
+    """A session split by purpose arrives as several reports sharing split_of; parts lists them all."""
+    so, parts = b.get("split_of"), b.get("parts")
+    if isinstance(so, str) and 0 < len(so) <= 200 and isinstance(parts, list) and all(isinstance(x, str) for x in parts):
+        return {"split_of": so.strip(), "parts": [x[:32] for x in parts[:20]]}
+    return {}
 
 
 def _read_reports():
@@ -2411,8 +2420,18 @@ def save_report(rec):
     with _reports_guard:
         key = (rec["tool"], rec["session"])
         old = _read_reports()
-        if any((r.get("tool"), r.get("session")) == key for r in old):
-            keep = [r for r in old if (r.get("tool"), r.get("session")) != key] + [rec]
+
+        def superseded(r):
+            if r.get("tool") != rec["tool"]:
+                return False
+            if r.get("session") == rec["session"]:
+                return True
+            so = rec.get("split_of")
+            # the unsplit report of the same session, or a part no longer in this split
+            return bool(so) and (r.get("session") == so or
+                                 (str(r.get("session", "")).startswith(so + ":") and r.get("purpose") not in rec["parts"]))
+        if any(superseded(r) for r in old):
+            keep = [r for r in old if not superseded(r)] + [rec]
             tmp = REPORTS_FILE + ".tmp"
             fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w") as fh:
@@ -2496,6 +2515,165 @@ def with_pushed(rows):
         r["limits"] = lim
         out.append(r)
     return out
+
+
+# ── Scheduled updates ─────────────────────────────────────────────────────────
+# Saved at fixed times (this Mac's local time): every weekday 18:00, plus Monday 09:00 for the
+# weekend. Each one covers from the previous update to its own time, so nothing is counted twice:
+#   Mon 09:00 = Fri 18:00 -> Mon 09:00   Mon 18:00 = Mon 09:00 -> 18:00   Tue..Fri 18:00 = prev 18:00 -> 18:00
+# Tokens come from the purpose reports. A slot missed while the Mac slept is written on wake.
+DIGEST_DIR = os.path.join(ROOT, ".updates")
+
+
+def _slot_times(day):
+    import datetime
+    wd = day.weekday()
+    out = []
+    if wd == 0:
+        out.append(datetime.datetime.combine(day, datetime.time(9, 0)))
+    if wd <= 4:
+        out.append(datetime.datetime.combine(day, datetime.time(18, 0)))
+    return out
+
+
+def digest_slots_between(start, end):
+    """Slot datetimes in (start, end], oldest first."""
+    import datetime
+    out, d = [], start.date()
+    while d <= end.date():
+        out += [t for t in _slot_times(d) if start < t <= end]
+        d += datetime.timedelta(days=1)
+    return out
+
+
+def previous_slot(t):
+    import datetime
+    for i in range(0, 8):
+        cands = [x for x in _slot_times((t - datetime.timedelta(days=i)).date()) if x < t]
+        if cands:
+            return max(cands)
+    return t - datetime.timedelta(days=1)
+
+
+def build_digest(slot, rows):
+    import datetime
+    start = previous_slot(slot)
+    lo, hi = start.astimezone().timestamp(), slot.astimezone().timestamp()
+    with _reports_guard:
+        reps = _read_reports()
+    use = {}
+    for r in reps:
+        t = _parse_iso(r.get("ended"))
+        if t is None or not (lo < t.timestamp() <= hi):
+            continue
+        k = (r.get("tool"), str(r.get("account") or "").lower())
+        a = use.setdefault(k, {"tokens": 0, "sessions": 0, "minutes": 0.0, "purposes": {}})
+        n = int(r.get("tokens_in") or 0) + int(r.get("tokens_out") or 0)
+        a["tokens"] += n
+        a["sessions"] += 1
+        a["minutes"] += float(r.get("minutes") or 0)
+        p = r.get("purpose") or "untagged"
+        a["purposes"][p] = a["purposes"].get(p, 0) + n
+    accts = []
+    seen = set()
+    for r in rows or []:
+        if not isinstance(r, dict) or str(r.get("skipped") or "").startswith("excluded"):
+            continue
+        k = (r.get("tool"), str(r.get("email") or "").lower())
+        if not k[1] or k in seen:
+            continue
+        seen.add(k)
+        L = r.get("limits") or {}
+        wk = next((w for w in (L.get("windows") or []) if w.get("kind") in ("weekly_all", "seven_day", "weekly")), None)
+        u = use.pop(k, None) or {"tokens": 0, "sessions": 0, "minutes": 0.0, "purposes": {}}
+        accts.append(dict(u, tool=k[0], account=k[1], label=r.get("label"),
+                          weeklyPct=None if not wk else wk.get("pct"),
+                          renews=None if not wk else wk.get("resets"),
+                          limitAsOf=L.get("as_of"), limitReported=bool(L.get("pushed"))))
+    for k, u in use.items():          # reported by a Mac but not an account this dashboard knows
+        accts.append(dict(u, tool=k[0], account=k[1], label=k[1].split("@")[0],
+                          weeklyPct=None, renews=None, limitAsOf=None, limitReported=False))
+    accts.sort(key=lambda a: (a["tool"] or "", -a["tokens"]))
+    return {"slot": slot.isoformat(), "from": start.isoformat(), "to": slot.isoformat(),
+            "made": datetime.datetime.now().astimezone().isoformat(timespec="seconds"),
+            "accounts": accts}
+
+
+def digest_path(slot):
+    return os.path.join(DIGEST_DIR, slot.strftime("%Y-%m-%d_%H%M") + ".json")
+
+
+def run_due_digests(rows_fn):
+    """Write any slot of the last 7 days that has no file yet. Limits are read now, so a slot
+    written late says so (made > to)."""
+    import datetime
+    now = datetime.datetime.now()
+    mark = os.path.join(DIGEST_DIR, ".since")
+    if not os.path.exists(mark):                       # first run: start from now, don't backfill a week of blanks
+        os.makedirs(DIGEST_DIR, exist_ok=True)
+        open(mark, "w").close()
+    since = max(now - datetime.timedelta(days=7), datetime.datetime.fromtimestamp(os.path.getmtime(mark)))
+    due = [s for s in digest_slots_between(since, now)
+           if not os.path.exists(digest_path(s))]
+    if not due:
+        return
+    os.makedirs(DIGEST_DIR, exist_ok=True)
+    rows = with_pushed(rows_fn())
+    for s in due:
+        d = build_digest(s, rows)
+        tmp = digest_path(s) + ".tmp"
+        with open(tmp, "w") as fh:
+            json.dump(d, fh)
+        os.replace(tmp, digest_path(s))
+
+
+def list_digests(limit=60):
+    out = []
+    try:
+        names = sorted((n for n in os.listdir(DIGEST_DIR) if n.endswith(".json")), reverse=True)[:limit]
+    except OSError:
+        return out
+    for n in names:
+        try:
+            with open(os.path.join(DIGEST_DIR, n)) as fh:
+                out.append(json.load(fh))
+        except Exception:
+            pass
+    return out
+
+
+UPDATES_HTML = r"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AI Usage updates</title><style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#141414;color:#e8e8e8;font:14px/1.45 -apple-system,Inter,system-ui,sans-serif}
+.wrap{max-width:1100px;margin:auto;padding:18px max(2vw,12px)}a{color:#7aa7ff}h1{font-size:20px;margin:0 0 4px}.mut{color:#8a8a8a;font-size:12px}
+.card{background:#1c1c1c;border:1px solid #2b2b2b;border-radius:10px;padding:14px 16px;margin:16px 0}
+.ch{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px}.ch b{font-size:15px}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse;min-width:720px}th{font-size:10.5px;color:#8a8a8a;text-align:left;padding:6px 8px;letter-spacing:.04em}
+td{padding:9px 8px;border-top:1px solid #2b2b2b;vertical-align:middle}.num{text-align:right;font-variant-numeric:tabular-nums}
+.split{display:flex;height:7px;border-radius:3px;overflow:hidden;background:#2e2e2e;min-width:120px}.split i{display:block;height:100%}
+.tags{font-size:11px;color:#bbb;margin-top:4px}.tags s{text-decoration:none;display:inline-block;width:8px;height:8px;border-radius:2px;margin:0 3px 0 8px}
+.tool{font-size:10px;color:#8a8a8a;text-transform:uppercase;letter-spacing:.05em}.rep{color:#4f8cff;font-size:10.5px}
+</style></head><body><div class="wrap"><h1>AI Usage updates</h1>
+<div class="mut">Saved every weekday at 6:00 pm, and Monday 9:00 am for the weekend. Each covers the time since the update before it. Tokens come from purpose reports. <a href="/">Back to dashboard</a></div>
+<div id="list"></div></div><script>
+const D=__DIGESTS__, C=__COLORS__;
+const f=n=>n>=1e9?(n/1e9).toFixed(2)+"B":n>=1e6?(n/1e6).toFixed(1)+"M":n>=1e3?(n/1e3).toFixed(1)+"K":String(n);
+const dt=s=>new Date(s).toLocaleString(undefined,{weekday:"short",day:"numeric",month:"short",hour:"numeric",minute:"2-digit"});
+const col=p=>C[p]||"#6b6b6b";
+document.getElementById("list").innerHTML=D.length?D.map(d=>{
+ const tot=d.accounts.reduce((a,x)=>a+x.tokens,0);
+ return `<div class="card"><div class="ch"><b>${dt(d.to)}</b><span class="mut">${dt(d.from)} → ${dt(d.to)} · ${f(tot)} tokens</span></div>
+ <div class="scroll"><table><thead><tr><th>ACCOUNT</th><th class="num">TOKENS</th><th class="num">SESSIONS</th><th>USED ON</th><th class="num">WEEKLY LIMIT</th><th>RENEWS</th></tr></thead><tbody>`+
+ d.accounts.map(a=>{const ks=Object.keys(a.purposes).sort((x,y)=>a.purposes[y]-a.purposes[x]);
+  const bar=a.tokens?`<div class="split">${ks.map(k=>`<i style="width:${100*a.purposes[k]/a.tokens}%;background:${col(k)}"></i>`).join("")}</div><div class="tags">${ks.map(k=>`<s style="background:${col(k)}"></s>${k} ${Math.round(100*a.purposes[k]/a.tokens)}%`).join("")}</div>`:'<span class="mut">no reported use</span>';
+  return `<tr><td><span class="tool">${a.tool}</span><br>${a.label||""}<div class="mut">${a.account}</div></td><td class="num">${f(a.tokens)}</td><td class="num">${a.sessions}</td><td>${bar}</td>
+  <td class="num">${a.weeklyPct==null?"–":Math.round(a.weeklyPct)+"%"}${a.limitReported?' <span class="rep">↑</span>':""}</td><td>${a.renews?dt(a.renews*1000):"–"}</td></tr>`}).join("")+`</tbody></table></div></div>`}).join(""):'<div class="card mut">No updates yet. The first is saved at the next 6:00 pm (weekdays) or Monday 9:00 am.</div>';
+</script></body></html>"""
+
+
+def updates_page():
+    return (UPDATES_HTML.replace("__DIGESTS__", json.dumps(list_digests()))
+            .replace("__COLORS__", json.dumps({"development": "#4f8cff", "testing": "#f5a524", "review": "#a46cf5", "docs": "#2fb67c", "fix": "#f04f5e", "research": "#3ab7c4", "untagged": "#6b6b6b"})))
 
 
 def purposes_week():
@@ -3191,6 +3369,8 @@ def serve(a, port):
                 if not self._is_local():
                     return self._json(403, {"ok": False, "error": "only from this Mac (http://127.0.0.1)"})
                 self._json(200, {"ok": True, "key": report_key})
+            elif self.path.split("?")[0] in ("/updates", "/updates/"):
+                self._send(updates_page(), "text/html; charset=utf-8")
             elif self.path.split("?")[0] == "/install.sh":
                 # One-line setup for a colleague, no git clone:
                 #   curl -fsSL <dashboard>/install.sh | bash -s -- --key KEY
@@ -3308,6 +3488,15 @@ def serve(a, port):
                 pass
             time.sleep(60)
     threading.Thread(target=codex_auto_loop, daemon=True).start()
+
+    def digest_loop():
+        while True:
+            try:
+                run_due_digests(rows_now)
+            except Exception:
+                pass
+            time.sleep(60)
+    threading.Thread(target=digest_loop, daemon=True).start()
     # Stagger the first poll so a restart does not fire every account at once.
     import time as _t
     for i, key in enumerate(sorted(_usage_cache)):

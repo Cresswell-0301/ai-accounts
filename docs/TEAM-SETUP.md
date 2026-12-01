@@ -16,6 +16,17 @@ Setup takes about 5 minutes per Mac.
   2. **Report key**: a long secret string. Don't post it in a group chat or commit it anywhere.
 - Access to the GitHub repo `Cresswell-0301/ai-accounts`. Ask Cresswell to add you if the clone fails.
 
+## Quick install (no git clone)
+
+One command downloads the reporter into `~/.ai-purpose` and installs it:
+
+```bash
+curl -fsSL https://diagnosis-mike-award-covering.trycloudflare.com/install.sh | bash -s -- --key PASTE_KEY_HERE
+```
+
+Then skip to step 3. To update later, run the same command again. Steps 1–2 below are the
+alternative for anyone who prefers a git clone.
+
 ## 1. Get the code
 
 ```bash

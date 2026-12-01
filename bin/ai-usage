@@ -2472,6 +2472,24 @@ def scan(a):
 NOTIFY_CONFIG = os.path.join(ROOT, "notify.json")     # {"discord_webhook": "...", "threshold": 90}
 GROUPS_FILE = os.path.join(ROOT, ".groups.json")             # names of the groups (the order file holds where they sit)
 ORDER_FILE = os.path.join(ROOT, ".order.json")               # the row order the user dragged the accounts into
+
+# Reporter files a colleague's Mac downloads through /install.sh (no git clone needed).
+# Only these exact paths are served from /client/; they hold no secrets.
+CLIENT_FILES = ("bin/ai-purpose-hook", "bin/ai-purpose-set", "bin/ai_purpose_common.py",
+                "bin/codex-purpose", "bin/ai-purpose-install", "commands/purpose.md")
+INSTALL_SH = r'''#!/bin/bash
+# AI Usage Tracker: reporter setup. Usage: curl -fsSL __BASE__/install.sh | bash -s -- --key KEY
+set -e
+DIR="$HOME/.ai-purpose"
+command -v python3 >/dev/null || { echo "python3 is needed (xcode-select --install)"; exit 1; }
+mkdir -p "$DIR/bin" "$DIR/commands"
+for f in __FILES__; do
+  curl -fsSL "__BASE__/client/$f" -o "$DIR/$f.tmp" && mv "$DIR/$f.tmp" "$DIR/$f"
+done
+chmod +x "$DIR"/bin/ai-purpose-hook "$DIR"/bin/ai-purpose-set "$DIR"/bin/codex-purpose "$DIR"/bin/ai-purpose-install
+echo "Downloaded the reporter to $DIR"
+"$DIR/bin/ai-purpose-install" --url "__BASE__" "$@"
+'''
 EXCLUDE_FILE = os.path.join(ROOT, ".suggest-exclude.json")   # accounts opted out of the suggestion
 _notified = set()          # (accountKey, window kind) already alerted while still over the threshold
 _notify_guard = _threading.Lock()
@@ -3071,6 +3089,21 @@ def serve(a, port):
                 if not self._is_local():
                     return self._json(403, {"ok": False, "error": "only from this Mac (http://127.0.0.1)"})
                 self._json(200, {"ok": True, "key": report_key})
+            elif self.path.split("?")[0] == "/install.sh":
+                # One-line setup for a colleague, no git clone:
+                #   curl -fsSL <dashboard>/install.sh | bash -s -- --key KEY
+                # Downloads the reporter files below into ~/.ai-purpose and runs its
+                # installer pointed back at this dashboard. Holds no secret.
+                host = self.headers.get("Host") or "127.0.0.1"
+                proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip() or "http"
+                base = "%s://%s" % (proto, host)
+                files = " ".join(CLIENT_FILES)
+                sh = INSTALL_SH.replace("__BASE__", base).replace("__FILES__", files)
+                self._send(sh, "text/x-shellscript; charset=utf-8")
+            elif self.path.startswith("/client/") and self.path[len("/client/"):] in CLIENT_FILES:
+                rel = self.path[len("/client/"):]
+                with open(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), rel)) as f:
+                    self._send(f.read(), "text/plain; charset=utf-8")
             else:
                 self.send_error(404)
 

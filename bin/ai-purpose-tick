@@ -45,7 +45,7 @@ def main():
         since = now - 8 * 86400
     hook = os.path.join(HERE, "ai-purpose-hook")
     for d in claude_dirs():
-        env = dict(os.environ)
+        env = dict(os.environ, PYTHONUTF8="1")
         if d != os.path.expanduser("~/.claude"):
             env["CLAUDE_CONFIG_DIR"] = d
         else:

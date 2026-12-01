@@ -2793,6 +2793,36 @@ ORDER_FILE = os.path.join(ROOT, ".order.json")               # the row order the
 # Only these exact paths are served from /client/; they hold no secrets.
 CLIENT_FILES = ("bin/ai-purpose-hook", "bin/ai-purpose-set", "bin/ai_purpose_common.py",
                 "bin/codex-purpose", "bin/ai-purpose-install", "bin/ai-purpose-tick", "commands/purpose.md")
+INSTALL_PS1 = r'''# AI Usage Tracker: reporter setup for Windows. Usage (PowerShell):
+#   & ([scriptblock]::Create((irm __BASE__/install.ps1))) -Key KEY
+param([string]$Key, [string]$ConfigDir, [switch]$Uninstall)
+$ErrorActionPreference = 'Stop'
+$Base = '__BASE__'
+$Dir = Join-Path $HOME '.ai-purpose'
+$exe = $null
+foreach ($c in @(@('py', '-3'), @('python'), @('python3'))) {
+  if (Get-Command $c[0] -ErrorAction SilentlyContinue) {
+    try {
+      $args2 = @($c | Select-Object -Skip 1) + @('-c', 'import sys; print(sys.executable if sys.version_info >= (3, 9) else "")')
+      $out = (& $c[0] @args2 2>$null | Select-Object -Last 1)
+      if ($out -and (Test-Path $out)) { $exe = $out; break }
+    } catch {}
+  }
+}
+if (-not $exe) { Write-Host 'Python 3.9 or newer is needed. Install it from https://www.python.org/downloads/ (tick "Add python.exe to PATH"), then run this again.'; return }
+New-Item -ItemType Directory -Force -Path (Join-Path $Dir 'bin'), (Join-Path $Dir 'commands') | Out-Null
+foreach ($f in '__FILES__'.Split(' ')) {
+  $dst = Join-Path $Dir ($f -replace '/', '\')
+  Invoke-WebRequest -UseBasicParsing -Uri "$Base/client/$f" -OutFile "$dst.tmp"
+  Move-Item -Force "$dst.tmp" $dst
+}
+Write-Host "Downloaded the reporter to $Dir"
+$a = @('-X', 'utf8', (Join-Path $Dir 'bin\ai-purpose-install'), '--url', $Base)
+if ($Key) { $a += @('--key', $Key) }
+if ($ConfigDir) { $a += @('--config-dir', $ConfigDir) }
+if ($Uninstall) { $a += '--uninstall' }
+& $exe @a
+'''
 INSTALL_SH = r'''#!/bin/bash
 # AI Usage Tracker: reporter setup. Usage: curl -fsSL __BASE__/install.sh | bash -s -- --key KEY
 set -e
@@ -3421,6 +3451,12 @@ def serve(a, port):
                 files = " ".join(CLIENT_FILES)
                 sh = INSTALL_SH.replace("__BASE__", base).replace("__FILES__", files)
                 self._send(sh, "text/x-shellscript; charset=utf-8")
+            elif self.path.split("?")[0] == "/install.ps1":
+                # Windows: & ([scriptblock]::Create((irm <dashboard>/install.ps1))) -Key KEY
+                host = self.headers.get("Host") or "127.0.0.1"
+                proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip() or "http"
+                ps = INSTALL_PS1.replace("__BASE__", "%s://%s" % (proto, host)).replace("__FILES__", " ".join(CLIENT_FILES))
+                self._send(ps, "text/plain; charset=utf-8")
             elif self.path.startswith("/client/") and self.path[len("/client/"):] in CLIENT_FILES:
                 rel = self.path[len("/client/"):]
                 with open(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), rel)) as f:

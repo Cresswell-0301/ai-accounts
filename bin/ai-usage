@@ -643,7 +643,7 @@ function ago(t) {
 function pushedTag(r) {
   const L = r.limits || {};
   if (!L.pushed) return "";
-  return ' <span class="pushd" title="Limit and renew time came from this account\'s own Mac via its purpose report, because it is newer than this dashboard\'s reading.">\u2191 reported</span>';
+  return ' <span class="pushd" title="Limit and renew time came from the Mac that used this account via its purpose report, because it is newer than the reading this dashboard has.">\u2191 reported</span>';
 }
 function copyBtn(e) {
   if (!e) return "";

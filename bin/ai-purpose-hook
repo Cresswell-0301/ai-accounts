@@ -49,7 +49,7 @@ def main():
     report = {
         "tool": "claude",
         "account": account or "unknown",
-        "purpose": c.resolve_purpose(cwd, first.timestamp() if first else None),
+        "purpose": c.resolve_purpose(cwd, first.timestamp() if first else None, tpath),
         "project": os.path.basename(os.path.realpath(cwd)) or "/",
         "tokens_in": tin,
         "tokens_out": tout,

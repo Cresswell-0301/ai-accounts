@@ -45,7 +45,7 @@ def report_run(home, start, cwd):
     c.send_with_queue({
         "tool": "codex",
         "account": email_from_auth(home) or "unknown",
-        "purpose": c.resolve_purpose(cwd, start),
+        "purpose": c.resolve_purpose(cwd, start, newest),
         "project": os.path.basename(os.path.realpath(cwd)) or "/",
         "tokens_in": int(total.get("input_tokens") or 0),  # includes cached_input_tokens
         "tokens_out": int(total.get("output_tokens") or 0),  # includes reasoning tokens

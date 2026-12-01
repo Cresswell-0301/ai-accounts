@@ -28,8 +28,108 @@ def cwd_key(cwd):
     return hashlib.sha256(os.path.realpath(cwd).encode()).hexdigest()[:32]
 
 
-def resolve_purpose(cwd, session_start_epoch=None):
-    """(a) /purpose override newer than session start, (b) nearest .ai-purpose, (c) untagged."""
+def resolve_purpose(cwd, session_start_epoch=None, transcript=None):
+    """(a) /purpose override newer than session start, (b) nearest .ai-purpose,
+    (c) worked out from the session itself (classify). A file that says "auto" means (c)."""
+    p = _explicit_purpose(cwd, session_start_epoch)
+    if p and p != "auto":
+        return p
+    return classify(transcript) if transcript else "untagged"
+
+
+TEST_RE = re.compile(r"\b(vitest|jest|pytest|playwright|cypress|mocha|go test|cargo test|phpunit|rspec|"
+                     r"npm (run )?test|pnpm (run )?test|yarn test|nx run \S+:(test|e2e)|test:e2e|\.spec\.|\.test\.)", re.I)
+REVIEW_RE = re.compile(r"\b(gh pr (view|diff|review|checks)|review-pr|audit-pr|code-review|/review|git diff|git log)", re.I)
+REVIEW_ASK = re.compile(r"\b(review|audit|check (this|the) pr|is .* ready to merge)\b", re.I)
+TEST_ASK = re.compile(r"\b(test|testing|qa|uat|retest|reproduce)\b", re.I)
+DOC_EXT = (".md", ".mdx", ".txt", ".rst", ".docx", ".adoc")
+EDIT_TOOLS = {"Edit", "Write", "MultiEdit", "NotebookEdit", "apply_patch"}
+READ_TOOLS = {"Read", "Grep", "Glob", "WebSearch", "WebFetch", "Agent", "Task"}
+
+
+def classify(path):
+    """Guess the purpose from what the session DID, read locally from its transcript.
+    Nothing here leaves this Mac; only the resulting word is reported.
+    Signals: test runners run -> testing; PR/diff reading with few edits -> review;
+    edits only to docs -> docs; code edits -> development; reading only -> research."""
+    n = {"test": 0, "review": 0, "edit_code": 0, "edit_doc": 0, "read": 0, "ask_test": 0, "ask_review": 0}
+    try:
+        with open(path, errors="replace") as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except Exception:
+                    continue
+                _scan(e, n, 0)
+    except Exception:
+        return "untagged"
+    edits = n["edit_code"] + n["edit_doc"]
+    if n["test"] >= 3 and n["test"] >= n["edit_code"] or (n["ask_test"] >= 3 and n["test"] >= 1):
+        return "testing"
+    if (n["review"] >= 2 or n["ask_review"] >= 2) and n["edit_code"] <= max(2, n["review"] // 2):
+        return "review"
+    if edits and n["edit_doc"] >= 0.7 * edits:
+        return "docs"
+    if n["edit_code"]:
+        return "development"
+    if n["read"] or n["review"]:
+        return "research"
+    return "untagged"
+
+
+def _cmd_text(x):
+    if isinstance(x, str):
+        try:
+            x = json.loads(x)
+        except Exception:
+            return x
+    if isinstance(x, dict):
+        c = x.get("command") or x.get("cmd") or ""
+        return " ".join(c) if isinstance(c, list) else str(c)
+    return ""
+
+
+def _scan(o, n, depth):
+    if depth > 8:
+        return
+    if isinstance(o, list):
+        for v in o:
+            _scan(v, n, depth + 1)
+        return
+    if not isinstance(o, dict):
+        return
+    t = o.get("type")
+    name = o.get("name")
+    if t in ("tool_use", "function_call", "custom_tool_call") and name:
+        inp = o.get("input") if "input" in o else o.get("arguments")
+        if name in EDIT_TOOLS:
+            fp = (inp or {}).get("file_path", "") if isinstance(inp, dict) else str(inp or "")
+            n["edit_doc" if fp.lower().endswith(DOC_EXT) else "edit_code"] += 1
+        elif name in READ_TOOLS:
+            n["read"] += 1
+        else:
+            cmd = _cmd_text(inp)
+            if "apply_patch" in cmd or "*** Begin Patch" in str(inp):
+                n["edit_doc" if re.search(r"\.(md|mdx|txt)\b", str(inp)) and not re.search(r"\.(py|ts|tsx|js|go|rs|java|rb|php|sql)\b", str(inp)) else "edit_code"] += 1
+            if TEST_RE.search(cmd):
+                n["test"] += 1
+            if REVIEW_RE.search(cmd):
+                n["review"] += 1
+        return
+    if o.get("role") == "user" or t in ("user_message",):
+        c = o.get("content", o.get("message", ""))
+        txt = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c if isinstance(x, dict)) if isinstance(c, list) else ""
+        if txt and not txt.lstrip().startswith("<"):
+            if TEST_ASK.search(txt):
+                n["ask_test"] += 1
+            if REVIEW_ASK.search(txt):
+                n["ask_review"] += 1
+    for v in o.values():
+        if isinstance(v, (dict, list)):
+            _scan(v, n, depth + 1)
+
+
+def _explicit_purpose(cwd, session_start_epoch=None):
     try:
         path = os.path.join(OVERRIDE_DIR, cwd_key(cwd))
         if session_start_epoch is None or os.path.getmtime(path) >= session_start_epoch - 1:
@@ -52,7 +152,7 @@ def resolve_purpose(cwd, session_start_epoch=None):
         if parent == d:
             break
         d = parent
-    return "untagged"
+    return None
 
 
 def iso_now():

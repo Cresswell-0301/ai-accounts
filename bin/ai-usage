@@ -2507,6 +2507,17 @@ def with_pushed(rows):
     """Copies of rows where a pushed reading is newer than (or replaces a missing/dead) own reading."""
     import copy, time
     d = _load_pushed()
+    # an account that reports from a teammate's Mac but is not signed in on this dashboard still gets a row
+    have = {(r.get("tool"), str(r.get("email") or "").lower()) for r in rows if isinstance(r, dict)}
+    extra = []
+    for tool, by in purposes_week().items():
+        for acct in sorted(by):
+            if acct and "@" in acct and (tool, acct) not in have:
+                have.add((tool, acct))
+                extra.append({"label": acct.split("@")[0], "tool": tool, "email": acct, "reportedOnly": True,
+                              "skipped": "reported from a teammate\u2019s Mac \u2014 not signed in on this dashboard",
+                              "limits": {}})
+    rows = list(rows) + extra
     if not d:
         return rows
     out = []

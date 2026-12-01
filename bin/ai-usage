@@ -2671,8 +2671,29 @@ document.getElementById("list").innerHTML=D.length?D.map(d=>{
 </script></body></html>"""
 
 
+def _refresh_usage(d):
+    """Recount a saved update's tokens from the reports now on file, so a report that arrived late
+    (a Mac that was offline, a session still open at 6 pm) still lands in the period it belongs to.
+    The limit readings stay as they were saved."""
+    import datetime
+    try:
+        slot = datetime.datetime.fromisoformat(d["to"])
+    except Exception:
+        return d
+    fresh = build_digest(slot, [{"tool": a.get("tool"), "email": a.get("account"), "label": a.get("label"),
+                                 "limits": {}} for a in d.get("accounts") or []])
+    saved = {(a.get("tool"), a.get("account")): a for a in d.get("accounts") or []}
+    for a in fresh["accounts"]:
+        old = saved.get((a["tool"], a["account"]))
+        if old:
+            for k in ("weeklyPct", "renews", "limitAsOf", "limitReported", "label"):
+                a[k] = old.get(k)
+    d["accounts"] = sorted(fresh["accounts"], key=lambda a: (a["tool"] or "", -a["tokens"]))
+    return d
+
+
 def updates_page():
-    return (UPDATES_HTML.replace("__DIGESTS__", json.dumps(list_digests()))
+    return (UPDATES_HTML.replace("__DIGESTS__", json.dumps([_refresh_usage(d) for d in list_digests()]))
             .replace("__COLORS__", json.dumps({"development": "#4f8cff", "testing": "#f5a524", "review": "#a46cf5", "docs": "#2fb67c", "fix": "#f04f5e", "research": "#3ab7c4", "untagged": "#6b6b6b"})))
 
 

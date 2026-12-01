@@ -535,6 +535,18 @@ def auto_update(force=False):
         with urllib.request.urlopen(url + "/client-version", timeout=5) as r:
             info = json.loads(r.read().decode())
         ver, files = info["version"], info["files"]
+        new_url = str(info.get("url") or "").rstrip("/")
+        if new_url.startswith("https://") and new_url != url.rstrip("/"):
+            # the dashboard has a fixed address now: send there from here on
+            try:
+                conf = json.load(open(os.path.join(HOME, ".ai-purpose.conf")))
+                conf["url"] = new_url
+                fd = os.open(os.path.join(HOME, ".ai-purpose.conf"), os.O_WRONLY | os.O_TRUNC | os.O_CREAT, 0o600)
+                with os.fdopen(fd, "w") as f:
+                    json.dump(conf, f)
+                url = new_url
+            except Exception:
+                pass
         if ver == st.get("version"):
             return False
         got = {}

@@ -1,0 +1,8 @@
+name = "nexxa-ai-usage-tracker"
+main = "worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+
+[[kv_namespaces]]
+binding = "CFG"
+id = "8ba4a6aee898435ea8c3bea444cdfd26"

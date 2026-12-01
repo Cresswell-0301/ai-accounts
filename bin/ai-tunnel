@@ -7,5 +7,10 @@ rm -f "$URL_FILE"
 /opt/homebrew/bin/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8787 2>&1 | while IFS= read -r line; do
   echo "$line"
   u=$(printf '%s' "$line" | grep -o 'https://[a-z0-9-]*\.trycloudflare\.com')
-  [ -n "$u" ] && printf '%s\n' "$u" > "$URL_FILE"
+  if [ -n "$u" ]; then
+    printf '%s\n' "$u" > "$URL_FILE"
+    # point the fixed address (Cloudflare Worker) at this run's tunnel
+    ( cd "$HOME/.ai-accounts/worker" && PATH="/Users/nexflo/.nvm/versions/node/v24.18.0/bin:$PATH" \
+        ./node_modules/.bin/wrangler kv key put origin "$u" --binding CFG --remote >> "$HOME/.ai-accounts/tunnel.log" 2>&1 ) &
+  fi
 done

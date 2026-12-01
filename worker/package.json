@@ -1,0 +1,1 @@
+{ "name": "nexxa-ai-usage-tracker", "private": true, "devDependencies": { "wrangler": "^4" } }

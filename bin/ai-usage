@@ -3466,7 +3466,7 @@ def serve(a, port):
                 #   curl -fsSL <dashboard>/install.sh | bash -s -- --key KEY
                 # Downloads the reporter files below into ~/.ai-purpose and runs its
                 # installer pointed back at this dashboard. Holds no secret.
-                host = self.headers.get("Host") or "127.0.0.1"
+                host = (self.headers.get("X-Forwarded-Host") or "").split(",")[0].strip() or self.headers.get("Host") or "127.0.0.1"
                 proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip() or "http"
                 base = "%s://%s" % (proto, host)
                 files = " ".join(CLIENT_FILES)
@@ -3474,7 +3474,7 @@ def serve(a, port):
                 self._send(sh, "text/x-shellscript; charset=utf-8")
             elif self.path.split("?")[0] == "/install.ps1":
                 # Windows: & ([scriptblock]::Create((irm <dashboard>/install.ps1))) -Key KEY
-                host = self.headers.get("Host") or "127.0.0.1"
+                host = (self.headers.get("X-Forwarded-Host") or "").split(",")[0].strip() or self.headers.get("Host") or "127.0.0.1"
                 proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip() or "http"
                 ps = INSTALL_PS1.replace("__BASE__", "%s://%s" % (proto, host)).replace("__FILES__", " ".join(CLIENT_FILES))
                 self._send(ps, "text/plain; charset=utf-8")
@@ -3486,7 +3486,12 @@ def serve(a, port):
                 for rel in CLIENT_FILES:
                     with open(os.path.join(base, rel), "rb") as f:
                         h.update(rel.encode() + b"\0" + f.read())
-                self._send(json.dumps({"version": h.hexdigest()[:16], "files": list(CLIENT_FILES)}),
+                try:
+                    public = open(os.path.join(ROOT, ".public-url")).read().strip()
+                except OSError:
+                    public = ""
+                # "url": the fixed public address; reporters switch their config to it
+                self._send(json.dumps({"version": h.hexdigest()[:16], "files": list(CLIENT_FILES), "url": public}),
                            "application/json")
             elif self.path.startswith("/client/") and self.path[len("/client/"):] in CLIENT_FILES:
                 rel = self.path[len("/client/"):]

@@ -244,8 +244,7 @@ tr.rowfree td{background:rgba(251,191,36,.07)}
 .actcell{text-align:right;white-space:nowrap}
 tr.dragrow{cursor:grab}
 button.icon.armed{background:#ef4444;color:#fff;border-color:#ef4444}
-tr.signin-w{color:#d29922;font-weight:600;margin-left:4px}.signin-x{color:#f85149;font-weight:600;margin-left:4px}
-.grouprow td{background:rgba(127,127,127,.12);padding:7px 14px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;font-weight:600;color:var(--mut)}
+tr.grouprow td{background:rgba(127,127,127,.12);padding:7px 14px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;font-weight:600;color:var(--mut)}
 .gname{color:var(--ink)}
 .gedit{min-width:0;width:220px;padding:3px 8px;font-size:12px;text-transform:none;letter-spacing:0}
 .gdel{margin-left:10px;border:0;background:none;color:var(--mut);cursor:pointer;font-size:15px;line-height:1;padding:0 4px;min-width:0}
@@ -646,17 +645,6 @@ function deadTitle(r) {
   return ' title="Sign-in expired. ' + last + 'Use the sign-in icon on this row to sign in again."';
 }
 
-// Claude sign-ins end ~28 days after login no matter how often they refresh, so warn
-// a week ahead: the account owner signs in again (sign-in icon) before it breaks.
-function signinTag(r) {
-  if (r.tool !== "claude" || !r.signinExpires) return "";
-  const d = (r.signinExpires * 1000 - Date.now()) / 864e5;
-  const when = new Date(r.signinExpires * 1000).toLocaleDateString(undefined, {day: "numeric", month: "short"});
-  if (d <= 0) return ' <span class="signin-x" title="This sign-in ended on ' + when + '. Its numbers will not update. Use the sign-in icon on this row to sign in again.">sign-in expired</span>';
-  if (d <= 7) return ' <span class="signin-w" title="Claude ends a sign-in about 28 days after login, even when it is in use. Sign in again before ' + when + ' to keep this row updating.">sign-in ends in ' + Math.max(1, Math.floor(d)) + 'd</span>';
-  return "";
-}
-
 function relDays(ts) {
   if (!ts) return "";
   const ms = ts * 1000 - Date.now();
@@ -759,7 +747,7 @@ function render() {
     const wins = (r.limits && r.limits.windows) || [];
     if (!wins.length) {
       const why = (r.limits && r.limits.error) || r.skipped || "no data";
-      return `<tr><td class="acct"${deadTitle(r)}>${r.label}<small>${r.email || ""}${signinTag(r)}</small></td>
+      return `<tr><td class="acct"${deadTitle(r)}>${r.label}<small>${r.email || ""}</small></td>
         <td colspan="3" class="msg">${why}</td>${purposeCell(r, null)}${actions(r)}</tr>`;
     }
     // The usage API now leaves the 5-hour window out entirely when no session is running, so a live
@@ -771,7 +759,7 @@ function render() {
     const st = staleTag(r);
     const isPick = ccPick && r === ccPick.row, fb = isPick && ccPick.mode === "fallback";
     const pick = isPick ? (fb ? '<span class="badge-free">frees up next</span>' : '<span class="badge-pick">use first</span>') : "";
-    return `<tr class="${dimRow(r) ? "rowstale" : ""}${isPick ? (fb ? " rowfree" : " rowpick") : ""}"><td class="acct"${deadTitle(r)}>${r.label}${pick}<small>${r.email || ""}${st}${signinTag(r)}</small></td>
+    return `<tr class="${dimRow(r) ? "rowstale" : ""}${isPick ? (fb ? " rowfree" : " rowpick") : ""}"><td class="acct"${deadTitle(r)}>${r.label}${pick}<small>${r.email || ""}${st}</small></td>
       ${cell(week)}<td class="renew">${rtime(week, "weekly")}</td>
       ${cell(fab)}${purposeCell(r, week && week.pct)}${actions(r)}</tr>`;
   }, 6).join("") : '<tr><td colspan="6" class="empty">No Claude accounts configured.</td></tr>';
@@ -2465,22 +2453,7 @@ def _with_limits(entries, rows):
             continue
         if r.get("limits") is None:
             r["limits"] = limits_for(e[1], e[2])
-        if e[1] == "claude":
-            r["signinExpires"] = signin_expires(e[2])
     return rows
-
-
-def signin_expires(config_dir):
-    """Epoch seconds when this Claude sign-in stops working for good, or None.
-    Anthropic gives a sign-in a FIXED life from the moment of login (about 28 days):
-    refreshing renews the hourly access token but not that end date, so no keep-alive
-    can push it out. The only fix is signing in again before it, which this lets the page warn about."""
-    try:
-        b = keychain_token(config_dir) or {}
-    except Exception:
-        return None
-    ms = b.get("refreshTokenExpiresAt")
-    return int(ms / 1000) if ms else None
 
 
 def scan(a):

@@ -12,7 +12,7 @@ Setup takes about 5 minutes per Mac.
 - A Mac with **Claude Code** signed in, and/or **Codex**
 - **git** and **python3** (`python3 --version` should print 3.9 or newer)
 - Two things from Cresswell, sent to you privately:
-  1. **Dashboard address**: currently `https://diagnosis-mike-award-covering.trycloudflare.com`
+  1. **Dashboard address**: currently `https://nexxa-ai-usage-tracker.nexxa-ai-usage-tracker.workers.dev`
   2. **Report key**: a long secret string. Don't post it in a group chat or commit it anywhere.
 - Access to the GitHub repo `Cresswell-0301/ai-accounts`. Ask Cresswell to add you if the clone fails.
 
@@ -21,7 +21,7 @@ Setup takes about 5 minutes per Mac.
 One command downloads the reporter into `~/.ai-purpose` and installs it:
 
 ```bash
-curl -fsSL https://diagnosis-mike-award-covering.trycloudflare.com/install.sh | bash -s -- --key PASTE_KEY_HERE
+curl -fsSL https://nexxa-ai-usage-tracker.nexxa-ai-usage-tracker.workers.dev/install.sh | bash -s -- --key PASTE_KEY_HERE
 ```
 
 Then skip to step 3. To update later, run the same command again. Steps 1–2 below are the
@@ -50,7 +50,7 @@ Check first what it will change (this changes nothing):
 Then install it, with your address and key:
 
 ```bash
-~/.ai-accounts/bin/ai-purpose-install --url https://diagnosis-mike-award-covering.trycloudflare.com --key PASTE_KEY_HERE
+~/.ai-accounts/bin/ai-purpose-install --url https://nexxa-ai-usage-tracker.nexxa-ai-usage-tracker.workers.dev --key PASTE_KEY_HERE
 ```
 
 The installer:

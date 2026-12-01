@@ -507,3 +507,68 @@ def send_with_queue(report):
     except Exception:
         pass
     return not failed
+
+
+# ── Self-update ───────────────────────────────────────────────────────────────
+# A copy installed with the one-line installer (~/.ai-purpose) checks the dashboard at most every
+# 6 hours; when the dashboard serves a newer reporter it downloads it and re-runs its own installer
+# (same address and key), so hooks and the schedule follow too. A git clone is left to git.
+UPDATE_STATE = os.path.join(HOME, ".ai-purpose-update")
+
+
+def auto_update(force=False):
+    import subprocess, sys, tempfile
+    root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    if os.path.isdir(os.path.join(root, ".git")):
+        return False
+    url, _key = load_config()
+    if not url:
+        return False
+    try:
+        st = json.load(open(UPDATE_STATE))
+    except Exception:
+        st = {}
+    if not force and time.time() - st.get("checked", 0) < 6 * 3600:
+        return False
+    st["checked"] = time.time()
+    try:
+        with urllib.request.urlopen(url + "/client-version", timeout=5) as r:
+            info = json.loads(r.read().decode())
+        ver, files = info["version"], info["files"]
+        if ver == st.get("version"):
+            return False
+        got = {}
+        for rel in files:
+            if ".." in rel or rel.startswith("/"):
+                return False
+            with urllib.request.urlopen(url + "/client/" + rel, timeout=10) as r:
+                got[rel] = r.read()
+        for rel, data in got.items():                  # all downloaded first, then swapped in
+            dst = os.path.join(root, *rel.split("/"))
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(dst))
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            os.chmod(tmp, 0o755 if rel.startswith("bin/") else 0o644)
+            os.replace(tmp, dst)
+        args = [sys.executable] + (["-X", "utf8"] if os.name == "nt" else []) + \
+               [os.path.join(root, "bin", "ai-purpose-install")]
+        subprocess.run(args, capture_output=True, timeout=120)
+        dirs = []
+        try:
+            dirs = [l.strip() for l in open(os.path.join(HOME, ".ai-purpose-dirs")) if l.strip()]
+        except Exception:
+            pass
+        for d in dirs:
+            subprocess.run(args + ["--config-dir", d], capture_output=True, timeout=120)
+        st["version"] = ver
+        st["updated"] = time.time()
+        return True
+    except Exception:
+        return False
+    finally:
+        try:
+            with open(UPDATE_STATE, "w") as f:
+                json.dump(st, f)
+        except Exception:
+            pass

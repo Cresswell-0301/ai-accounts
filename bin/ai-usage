@@ -3478,6 +3478,16 @@ def serve(a, port):
                 proto = (self.headers.get("X-Forwarded-Proto") or "").split(",")[0].strip() or "http"
                 ps = INSTALL_PS1.replace("__BASE__", "%s://%s" % (proto, host)).replace("__FILES__", " ".join(CLIENT_FILES))
                 self._send(ps, "text/plain; charset=utf-8")
+            elif self.path.split("?")[0] == "/client-version":
+                # reporters compare this to what they run and update themselves when it differs
+                import hashlib
+                h = hashlib.sha256()
+                base = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+                for rel in CLIENT_FILES:
+                    with open(os.path.join(base, rel), "rb") as f:
+                        h.update(rel.encode() + b"\0" + f.read())
+                self._send(json.dumps({"version": h.hexdigest()[:16], "files": list(CLIENT_FILES)}),
+                           "application/json")
             elif self.path.startswith("/client/") and self.path[len("/client/"):] in CLIENT_FILES:
                 rel = self.path[len("/client/"):]
                 with open(os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), rel)) as f:

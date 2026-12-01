@@ -38,6 +38,11 @@ def first_cwd(path):
 
 
 def main():
+    if not os.environ.get("AI_PURPOSE_NO_UPDATE") and c.auto_update(force=True):
+        # the new copy does the send, so this run's code is never older than the dashboard's
+        subprocess.run([sys.executable] + (["-X", "utf8"] if os.name == "nt" else []) + [os.path.realpath(__file__)],
+                       env=dict(os.environ, AI_PURPOSE_NO_UPDATE="1"), timeout=3000)
+        return
     now = time.time()
     try:
         since = float(open(STATE).read().strip()) - 3600       # an hour of overlap; resends are harmless

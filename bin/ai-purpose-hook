@@ -86,4 +86,10 @@ if __name__ == "__main__":
         main()
     except Exception:
         pass
+    if "--mark" not in sys.argv:          # after the report is out: pick up a newer reporter (every 6 h at most)
+        try:
+            import ai_purpose_common
+            ai_purpose_common.auto_update()
+        except Exception:
+            pass
     os._exit(0)

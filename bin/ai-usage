@@ -3438,6 +3438,9 @@ def serve(a, port):
             rec, err = validate_report(body)
             if err:
                 return self._json(400, {"ok": False, "error": err})
+            # which address the reporter used (the fixed one, or an old tunnel address it still has)
+            rec["via"] = ((self.headers.get("X-Forwarded-Host") or "").split(",")[0].strip()
+                          or self.headers.get("Host") or "")[:100]
             try:
                 save_report(rec)
                 save_pushed_limits(rec["tool"], rec["account"], body)

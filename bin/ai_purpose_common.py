@@ -2,6 +2,12 @@
 import hashlib, json, os, re, time, urllib.request
 from datetime import datetime, timezone, timedelta, time as dtime
 
+# Every request goes out under our own name. Cloudflare's workers.dev edge refuses Python's
+# default signature ("Python-urllib/3.x", error 1010), so with it no report or update got through.
+_opener = urllib.request.build_opener()
+_opener.addheaders = [("User-Agent", "ai-purpose-reporter/1")]
+urllib.request.install_opener(_opener)
+
 HOME = os.path.expanduser("~")
 QUEUE = os.path.join(HOME, ".ai-purpose-queue.jsonl")
 ACCOUNT_LOG = os.path.join(HOME, ".ai-purpose-accounts.log")     # when each Claude profile switched account

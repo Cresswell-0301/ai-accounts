@@ -4,9 +4,21 @@
 # ~/.ai-accounts/.tunnel-url. Requests through the tunnel are view-only (see README).
 URL_FILE="$HOME/.ai-accounts/.tunnel-url"
 rm -f "$URL_FILE"
+dead=0
 /opt/homebrew/bin/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8787 2>&1 | while IFS= read -r line; do
   echo "$line"
   u=$(printf '%s' "$line" | grep -o 'https://[a-z0-9-]*\.trycloudflare\.com')
+  # Cloudflare deletes a quick tunnel that stays disconnected too long (e.g. a Mac asleep overnight);
+  # cloudflared then retries the dead one forever. Stop it, so launchd starts a fresh tunnel (new
+  # address, pushed to the fixed Worker address below).
+  case "$line" in *"Tunnel not found"*)
+    dead=$((dead+1))
+    if [ "$dead" -ge 2 ]; then
+      echo "tunnel was deleted by Cloudflare - restarting for a new one"
+      kill $(pgrep -f "cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8787") 2>/dev/null
+      exit 0
+    fi;;
+  esac
   if [ -n "$u" ]; then
     printf '%s\n' "$u" > "$URL_FILE"
     # point the fixed address (Cloudflare Worker) at this run's tunnel

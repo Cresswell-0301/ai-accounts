@@ -1,5 +1,5 @@
 """Shared helpers for ai-purpose-hook and codex-purpose (Python 3 stdlib only)."""
-import hashlib, json, os, re, time, urllib.request
+import sys, hashlib, json, os, re, time, urllib.request
 from datetime import datetime, timezone, timedelta, time as dtime
 
 # Every request goes out under our own name. Cloudflare's workers.dev edge refuses Python's
@@ -457,6 +457,39 @@ def _explicit_purpose(cwd, session_start_epoch=None):
             break
         d = parent
     return None
+
+
+# The files the dashboard serves at /client/, in its order: their hash is the version it offers.
+CLIENT_FILES = ("bin/ai-purpose-hook", "bin/ai-purpose-set", "bin/ai_purpose_common.py",
+                "bin/codex-purpose", "bin/ai-purpose-install", "bin/ai-purpose-tick", "commands/purpose.md")
+
+
+def installed_version():
+    """Same hash the dashboard's /client-version gives, over the files on this machine."""
+    import hashlib
+    root = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    h = hashlib.sha256()
+    try:
+        for rel in CLIENT_FILES:
+            with open(os.path.join(root, *rel.split("/")), "rb") as f:
+                h.update(rel.encode() + b"\0" + f.read())
+    except OSError:
+        return None
+    return h.hexdigest()[:16]
+
+
+def checkin(event, config_dir=None):
+    """Tell the dashboard this reporter is alive and which version it runs (no usage in it)."""
+    url, key = load_config()
+    if not url or not key:
+        return False
+    em, _ = claude_account(config_dir)
+    body = {"kind": "checkin", "event": event, "account": em or "unknown",
+            "version": installed_version(), "platform": sys.platform, "at": iso_now()}
+    try:
+        return _post(url, key, body)
+    except Exception:
+        return False
 
 
 def iso_now():

@@ -200,6 +200,15 @@ def main():
             with open(PLIST, "w") as f:
                 f.write(agent_plist())
             load_agent(True)
+        # report back: "updated itself" when a reporter's own update ran this (no terminal attached)
+        try:
+            sys.path.insert(0, os.path.join(REPO, "bin"))
+            import ai_purpose_common
+            tty = sys.stdout.isatty()
+            ai_purpose_common.checkin("installed" if tty else "updated itself", None if os.path.realpath(cdir) ==
+                                      os.path.realpath(os.path.expanduser("~/.claude")) else cdir)
+        except Exception:
+            pass
     print("done")
 
 

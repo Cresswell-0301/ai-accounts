@@ -662,7 +662,17 @@ function ago(t) {
 // A signed-out row is dimmed but carries no text (that was asked for: the badge read as clutter next to the
 // email). The reason lives in a hover note on the account cell instead. Only an EXPLICIT sign-in error counts,
 // never mere age: an account that is just a day behind is not signed out.
-function pushedTag(r) {
+function reporterTag(r) {
+  const c = r.reporter;
+  if (!c || !c.at) return "";
+  const self = c.last_self_update ? " \u00b7 updated itself " + ago(c.last_self_update) : "";
+  const tip = "Its reporter last checked in " + ago(c.at) + " (" + (c.event || "check-in") + (c.platform ? ", " + c.platform : "") + ")" +
+    (c.current ? ", running the version this dashboard serves." : ", on an older version: it updates itself at its next check (after a session ends, at most every 6 h, and at each scheduled send).") +
+    (c.last_self_update ? " Last updated itself " + ago(c.last_self_update) + "." : "");
+  return ' <span class="pushd" title="' + tip + '">' + (c.current ? "\u2713 reporter" : "\u21bb reporter old") + self + "</span>";
+}
+function pushedTag(r) { return pushedTag0(r) + reporterTag(r); }
+function pushedTag0(r) {
   const L = r.limits || {};
   if (r.reportedOnly) {
     const age = L.as_of ? " · reading " + ago(L.as_of) : "";
@@ -2525,6 +2535,71 @@ def save_pushed_limits(tool, account, body):
         os.replace(tmp, PUSHED_FILE)
 
 
+CHECKIN_FILE = os.path.join(ROOT, ".checkins.json")
+
+
+def client_version():
+    """Hash of the reporter files this dashboard serves; a reporter updates itself when its own differs."""
+    import hashlib
+    h = hashlib.sha256()
+    base = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+    for rel in CLIENT_FILES:
+        with open(os.path.join(base, rel), "rb") as f:
+            h.update(rel.encode() + b"\0" + f.read())
+    return h.hexdigest()[:16]
+
+
+def _load_checkins():
+    try:
+        with open(CHECKIN_FILE) as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_checkin(body, via):
+    """A reporter saying it is alive: after an install, after updating itself, at each scheduled send."""
+    import time
+    acct = str(body.get("account") or "unknown").strip().lower()[:200]
+    ev = {"at": time.time(), "event": str(body.get("event") or "")[:40], "version": str(body.get("version") or "")[:32],
+          "platform": str(body.get("platform") or "")[:20], "via": via}
+    with _reports_guard:
+        d = _load_checkins()
+        cur = d.get(acct) or {}
+        log = (cur.get("log") or [])[-19:] + [ev]
+        cur = dict(ev, log=log)
+        if ev["event"] == "updated itself":
+            cur["last_self_update"] = ev["at"]
+        else:
+            cur["last_self_update"] = (d.get(acct) or {}).get("last_self_update")
+        d[acct] = cur
+        tmp = CHECKIN_FILE + ".tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as fh:
+            json.dump(d, fh)
+        os.replace(tmp, CHECKIN_FILE)
+
+
+def with_checkins(rows):
+    d = _load_checkins()
+    if not d:
+        return rows
+    try:
+        cur = client_version()
+    except OSError:
+        cur = None
+    out = []
+    for r in rows:
+        c = isinstance(r, dict) and d.get(str(r.get("email") or "").lower())
+        if c:
+            r = dict(r)
+            r["reporter"] = {k: c.get(k) for k in ("at", "event", "version", "platform", "last_self_update")}
+            r["reporter"]["current"] = bool(cur and c.get("version") == cur)
+        out.append(r)
+    return out
+
+
 def with_pushed(rows):
     """Copies of rows where a pushed reading is newer than (or replaces a missing/dead) own reading."""
     import copy, time
@@ -3449,6 +3524,13 @@ def serve(a, port):
                 body = json.loads(self.rfile.read(n).decode() or "{}")
             except Exception:
                 return self._json(400, {"ok": False, "error": "body is not JSON"})
+            if isinstance(body, dict) and body.get("kind") == "checkin":
+                via = ((self.headers.get("X-Forwarded-Host") or "").split(",")[0].strip() or self.headers.get("Host") or "")[:100]
+                try:
+                    save_checkin(body, via)
+                except OSError as e:
+                    return self._json(500, {"ok": False, "error": "could not save: %s" % str(e)[:80]})
+                return self._json(200, {"ok": True})
             rec, err = validate_report(body)
             if err:
                 return self._json(400, {"ok": False, "error": err})
@@ -3465,12 +3547,12 @@ def serve(a, port):
         def do_GET(self):
             if self.path.startswith("/data.json"):
                 rows, t = rows_now("force=1" in self.path)
-                rows = with_pushed(rows)
+                rows = with_checkins(with_pushed(rows))
                 self._send(json.dumps({"rows": rows, "meta": self._meta(t)}),
                            "application/json")
             elif self.path in ("/", "/index.html"):
                 rows, t = rows_now()
-                rows = with_pushed(rows)
+                rows = with_checkins(with_pushed(rows))
                 self._send(build_html(rows, self._meta(t)), "text/html; charset=utf-8")
             elif self.path == "/api/report-key":
                 if not self._is_local():
@@ -3497,18 +3579,12 @@ def serve(a, port):
                 self._send(ps, "text/plain; charset=utf-8")
             elif self.path.split("?")[0] == "/client-version":
                 # reporters compare this to what they run and update themselves when it differs
-                import hashlib
-                h = hashlib.sha256()
-                base = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
-                for rel in CLIENT_FILES:
-                    with open(os.path.join(base, rel), "rb") as f:
-                        h.update(rel.encode() + b"\0" + f.read())
                 try:
                     public = open(os.path.join(ROOT, ".public-url")).read().strip()
                 except OSError:
                     public = ""
                 # "url": the fixed public address; reporters switch their config to it
-                self._send(json.dumps({"version": h.hexdigest()[:16], "files": list(CLIENT_FILES), "url": public}),
+                self._send(json.dumps({"version": client_version(), "files": list(CLIENT_FILES), "url": public}),
                            "application/json")
             elif self.path.startswith("/client/") and self.path[len("/client/"):] in CLIENT_FILES:
                 rel = self.path[len("/client/"):]

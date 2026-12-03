@@ -36,6 +36,7 @@ __pycache__/
 /.tunnel-url
 /tunnel.log
 .pushed-limits.json
+.checkins.json
 .updates/
 .public-url
 worker/node_modules/

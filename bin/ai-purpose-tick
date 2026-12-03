@@ -84,6 +84,7 @@ def main():
     except Exception:
         pass
     c.send_with_queue(None)                                   # flush anything queued
+    c.checkin("scheduled send")
     try:
         with open(STATE, "w") as f:
             f.write(str(now))

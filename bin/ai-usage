@@ -392,11 +392,18 @@ function cell(w) {
 // account is at its weekly/session cap - the shown numbers are real but frozen
 // until the limit clears, NOT a fault), stale (older than the poll window for no
 // known reason), fresh, nodata.
+// Kept current only by a teammate's reports: never signed in here, or signed in here but this
+// dashboard's own reading failed (expired sign-in). An old reading is expected, so it is not dimmed.
+function reportedLike(r) {
+  const L = r.limits || {};
+  return !!(r.reportedOnly || (L.pushed && L.own_failed));
+}
+
 function rowState(r) {
   const L = r.limits || {};
   // A reported-only account is read from what its own Mac sends, not polled here, so an old reading is
   // expected: never "dead" or "stale" (dimmed), and never "fresh", so it is never the "use first" pick.
-  if (r.reportedOnly) return { kind: "reported", mins: L.as_of ? (Date.now() / 1000 - L.as_of) / 60 : null };
+  if (reportedLike(r)) return { kind: "reported", mins: L.as_of ? (Date.now() / 1000 - L.as_of) / 60 : null };
   const err = String(L.error || "");
   if (err.indexOf("re-login") >= 0 || err.indexOf("invalid_grant") >= 0 || err.indexOf("not signed in") >= 0)
     return { kind: "dead", mins: null };
@@ -425,7 +432,7 @@ function sectionSync(rows) {
   // Exclude the behind ones, COUNT them, and show the oldest of the rest so a
   // genuinely drifting account still surfaces. All behind => newest success.
   // Reported-only rows are not polled by this Mac, so they never move the section clock or its "behind" count.
-  const withData = rows.filter(r => !r.reportedOnly && r.limits && (r.limits.windows || []).length && r.limits.as_of);
+  const withData = rows.filter(r => !reportedLike(r) && r.limits && (r.limits.windows || []).length && r.limits.as_of);
   if (!withData.length) return "";
   const isBehind = (r) => {
     const k = rowState(r).kind;
@@ -662,6 +669,11 @@ function pushedTag(r) {
     return ' <span class="pushd" title="Not signed in on this dashboard. Its limit, renew time and usage all come from the purpose reports its own Mac sends.">↑ reports only' + age + "</span>";
   }
   if (!L.pushed) return "";
+  if (L.own_failed) {
+    const age = L.as_of ? " · reading " + ago(L.as_of) : "";
+    const why = /re-login|invalid_grant|not signed in/.test(L.own_failed) ? "Its sign-in on this dashboard has expired" : "This dashboard has no reading of its own";
+    return ' <span class="pushd" title="' + why + ', so its limit and renew time come from the purpose reports its own Mac sends. Use the sign-in icon on this row to read it live here again.">\u2191 reported \u00b7 re-sign in' + age + "</span>";
+  }
   return ' <span class="pushd" title="Limit and renew time came from the Mac that used this account via its purpose report, because it is newer than the reading this dashboard has.">\u2191 reported</span>';
 }
 function copyBtn(e) {
@@ -2546,6 +2558,8 @@ def with_pushed(rows):
         lim = copy.deepcopy(p)
         lim["live"] = False
         lim["pushed"] = True
+        if not own_ok:   # this dashboard cannot read the account itself (sign-in expired, no reading yet)
+            lim["own_failed"] = str(own.get("error") or "no reading on this dashboard")
         for w in lim["windows"]:
             if w.get("resets") and w["resets"] <= now:
                 w["pct"], w["left"] = 0, 100

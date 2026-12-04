@@ -328,14 +328,16 @@ def account_log():
 
 def account_at(config_dir, current):
     """A function ts -> account for this profile: the last account noted at or before ts. Before the
-    first note there is no record, so the account signed in now is used."""
+    first note there is no record; the first account noted is the one that was signed in when the
+    record began, so it stands for that time. (Not the account signed in now: re-sending last week
+    after a switch would move all of it to the new account.)"""
     key = os.path.realpath(config_dir or os.path.join(HOME, ".claude"))
     tl = sorted((t, e) for t, e, k in account_log() if k == key)
 
     def f(ts):
         if ts is None or not tl:
             return current
-        e = None
+        e = tl[0][1]
         for t, em in tl:
             if t <= ts.timestamp():
                 e = em
@@ -386,6 +388,11 @@ def period_reports(base, sid, records, explicit=None, account_fn=None):
         bk["first"] = min(bk["first"], ts)
         bk["last"] = max(bk["last"], ts)
     out = []
+    # every account in each period, so the server can drop a part filed under an account that no
+    # longer holds any of it (e.g. last week re-sent after the account log began)
+    accts = {}
+    for pe, acct in buckets:
+        accts.setdefault(pe, set()).add(str(acct or base.get("account")))
     for (pe, acct), bk in sorted(buckets.items(), key=lambda kv: (kv[0][0], str(kv[0][1]))):
         so = "%s@%s" % (sid, pe.strftime("%Y%m%d%H%M"))
         if acct != base.get("account"):
@@ -394,7 +401,7 @@ def period_reports(base, sid, records, explicit=None, account_fn=None):
         for i, lab in enumerate(parts):
             a, b = bk["p"][lab]
             r = dict(base, account=acct or base.get("account"), purpose=lab, tokens_in=a, tokens_out=b, session=so + ":" + lab,
-                     split_of=so, parts=parts,
+                     split_of=so, parts=parts, period_accounts=sorted(accts[pe]),
                      minutes=round((bk["last"] - bk["first"]).total_seconds() / 60, 2) if i == 0 else 0,
                      ended=bk["last"].astimezone().isoformat(timespec="seconds"))
             out.append(r)

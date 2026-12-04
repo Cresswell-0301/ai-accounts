@@ -2438,8 +2438,19 @@ def _split_fields(b):
     """A session split by purpose arrives as several reports sharing split_of; parts lists them all."""
     so, parts = b.get("split_of"), b.get("parts")
     if isinstance(so, str) and 0 < len(so) <= 200 and isinstance(parts, list) and all(isinstance(x, str) for x in parts):
-        return {"split_of": so.strip(), "parts": [x[:32] for x in parts[:20]]}
+        out = {"split_of": so.strip(), "parts": [x[:32] for x in parts[:20]]}
+        pa = b.get("period_accounts")
+        if isinstance(pa, list) and pa and all(isinstance(x, str) for x in pa):
+            out["period_accounts"] = [x.strip().lower()[:200] for x in pa[:20]]
+        return out
     return {}
+
+
+def _period_key(so):
+    """<sid>@<period> of a split id. A reporter appends ~<account> when that account is not the one
+    signed in when it sends, so the same period and account can arrive under either spelling."""
+    so = str(so or "")
+    return so.split("~")[0] if "@" in so else None
 
 
 def _read_reports():
@@ -2476,6 +2487,16 @@ def save_report(rec):
             # a part of this same split that is no longer in it
             if rs == so or (rs.startswith(so + ":") and r.get("purpose") not in rec["parts"]):
                 return True
+            # the same period and account sent under the other spelling (with or without ~account):
+            # one send holds all of a (period, account), so the other spelling is stale
+            pk, rk = _period_key(so), _period_key(r.get("split_of"))
+            if pk and rk == pk and r.get("split_of") != so:
+                if r.get("account") == rec["account"]:
+                    return True
+                # an account that no longer holds any of this period (reporters that list them)
+                pa = rec.get("period_accounts")
+                if pa and r.get("account") not in pa:
+                    return True
             # older whole-session reports of the same session (before reports were cut by period)
             base = so.split("@")[0]
             return "@" not in rs and (rs == base or rs.startswith(base + ":"))

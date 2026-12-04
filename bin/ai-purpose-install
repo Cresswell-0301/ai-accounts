@@ -209,7 +209,42 @@ def main():
                                       os.path.realpath(os.path.expanduser("~/.claude")) else cdir)
         except Exception:
             pass
+        start_pending_resend()
     print("done")
+
+
+def start_pending_resend():
+    """Run a scheduled send now, in the background, when this copy's RESEND_TAG has not been sent yet,
+    so a classifier change relabels this Mac's last 8 days right after the update instead of at the next
+    scheduled send. Detached with its pipes closed: a self-update waits on this installer's output.
+    The send itself skips the update check, so it cannot start another install."""
+    import re, subprocess
+    tick = os.path.join(REPO, "bin", "ai-purpose-tick")
+    try:
+        tag = re.search(r'^RESEND_TAG = "([^"]+)"', open(tick).read(), re.M).group(1)
+    except Exception:
+        return
+    try:
+        if open(os.path.expanduser("~/.ai-purpose-resent")).read().strip() == tag:
+            return
+    except OSError:
+        pass
+    started = os.path.expanduser("~/.ai-purpose-resent-started")
+    try:                       # once per tag and two hours: the installer runs once per Claude profile
+        prev = open(started).read().split()
+        if prev[0] == tag and time.time() - float(prev[1]) < 7200:
+            return
+    except Exception:
+        pass
+    try:
+        with open(started, "w") as f:
+            f.write("%s %s" % (tag, time.time()))
+        kw = {"creationflags": 0x00000008 | 0x00000200} if WIN else {"start_new_session": True}
+        subprocess.Popen([sys.executable] + (["-X", "utf8"] if WIN else []) + [tick],
+                         env=dict(os.environ, AI_PURPOSE_NO_UPDATE="1", PYTHONUTF8="1"),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **kw)
+    except Exception:
+        pass
 
 
 if __name__ == "__main__":

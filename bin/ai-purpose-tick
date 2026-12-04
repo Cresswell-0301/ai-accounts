@@ -10,6 +10,11 @@ sys.path.insert(0, HERE)
 import ai_purpose_common as c
 
 STATE = os.path.join(c.HOME, ".ai-purpose-tick")
+# Change RESEND_TAG when a classifier change should relabel what was already sent: every reporter
+# then re-sends its last 8 days once, on its first scheduled send with this copy. A re-sent session
+# replaces its earlier parts on the dashboard, so nothing is counted twice.
+RESEND = os.path.join(c.HOME, ".ai-purpose-resent")
+RESEND_TAG = "testing-rule-2026-12-04"
 DIRS = os.path.join(c.HOME, ".ai-purpose-dirs")      # extra Claude profiles, written by the installer
 
 
@@ -48,6 +53,12 @@ def main():
         since = float(open(STATE).read().strip()) - 3600       # an hour of overlap; resends are harmless
     except Exception:
         since = now - 8 * 86400
+    try:
+        resent = open(RESEND).read().strip()
+    except OSError:
+        resent = ""
+    if resent != RESEND_TAG:
+        since = min(since, now - 8 * 86400)
     hook = os.path.join(HERE, "ai-purpose-hook")
     for d in claude_dirs():
         env = dict(os.environ, PYTHONUTF8="1")
@@ -88,6 +99,9 @@ def main():
     try:
         with open(STATE, "w") as f:
             f.write(str(now))
+        if resent != RESEND_TAG:
+            with open(RESEND, "w") as f:
+                f.write(RESEND_TAG)
     except OSError:
         pass
 

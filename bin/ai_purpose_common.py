@@ -44,9 +44,39 @@ def resolve_purpose(cwd, session_start_epoch=None, transcript=None):
     return classify(transcript) if transcript else "untagged"
 
 
-TEST_RE = re.compile(r"\b(vitest|jest|pytest|playwright|cypress|mocha|go test|cargo test|phpunit|rspec|"
-                     r"npm (run )?test|pnpm (run )?test|yarn test|nx run \S+:(test|e2e)|test:e2e|\.spec\.|\.test\.)", re.I)
+# A command that RUNS tests. Naming a spec file (git commit, cat, sed -n, grep) is not running one,
+# and neither is reading a runner's config (vitest.config.ts), so a runner name must not be followed
+# by "." "-" or "/". Checked per command piece, with quoted text removed, see _runs_tests.
+TEST_RE = re.compile(r"(\b(vitest|jest|pytest|mocha|phpunit|rspec)\b(?![.\-/])|\bplaywright test\b|\bcypress run\b|"
+                     r"\bgo test\b|\bcargo test\b|\b(npm|pnpm|yarn)\b(\s+-{1,2}[\w-]+(\s+[^-\s]\S*)?)*( run)? test(:\S+)?\b|"
+                     r"\bnx run \S+:(test|e2e)\b|\bnx (test|e2e) |\bnx (affected|run-many)\b[^\n|;&]*\s(-t|--targets?)[ =]?\S*\b(test|e2e)\b|"
+                     r"\btest:e2e\b)", re.I)
+# installing a runner or asking its version is not a run
+NOT_A_RUN_ARGS = re.compile(r"\b(npm|pnpm|yarn|bun|pip3?|brew)\s+(\S+\s+)?(add|install|i|remove|uninstall)\b|--version\b", re.I)
+QUOTED = re.compile(r"\"[^\"\n]*\"|'[^'\n]*'")
+PIECE_SPLIT = re.compile(r"&&|\|\||[;|\n]")
+# a piece led by one of these reads or watches; a runner name in it is an argument, not a run
+NOT_A_RUN = {"grep", "egrep", "fgrep", "rg", "pgrep", "pkill", "ps", "echo", "printf", "cat", "ls", "find",
+             "which", "sed", "awk", "head", "tail", "git", "gh", "less", "wc", "lsof", "kill", "until", "while"}
+# A shell command that changes a file (with the dedicated edit tools off, much editing happens this way).
+SED_INPLACE = r"\bsed\b[^\n;|&]*?\s(-[a-zA-Z]*i\b|--in-place)|\bperl\s+-[a-zA-Z]*i"
+SHELL_EDIT = re.compile(SED_INPLACE + r"|\bgit apply\b|\bpatch\s+-p|>|\btee\s|\.write_text\(|\bopen\(")
+SHELL_VAR = re.compile(r"(?:^|[\s;&(])([A-Za-z_]\w*)=(\"[^\"\n]*\"|'[^'\n]*'|[^\s;&|)]+)")
+REDIRECT = re.compile(r"(?<![0-9&<>=\-])>{1,2}\s*([^\s<>|&;()]+)")
+TEE = re.compile(r"\btee\s+(?:-a\s+)?([^\s<>|&;()]+)")
+PY_WRITE = re.compile(r"\bopen\(\s*(['\"])([^'\"]+)\1\s*,\s*['\"][wa]|Path\(\s*(['\"])([^'\"]+)\3\s*\)\.write_text\(")
+INPLACE = re.compile(r"(" + SED_INPLACE + r")[^\n;&|]*")
+FILE_TOKEN = re.compile(r"[\w./~@$-]+\.(\w{1,6})\b")
+CODE_EXT = {"py", "ts", "tsx", "js", "jsx", "mjs", "cjs", "go", "rs", "java", "rb", "php", "sql", "sh",
+            "swift", "kt", "css", "scss", "html", "json", "yml", "yaml", "toml", "graphql", "gql", "vue", "svelte"}
+SCRATCH = re.compile(r"(^|/)(private/)?tmp/|scratchpad|/var/folders/|^/dev/")
 REVIEW_RE = re.compile(r"\b(gh pr (view|diff|review|checks)|review-pr|audit-pr|code-review|/review|git diff|git log)", re.I)
+# a review skill was invoked: the whole request is a review, whatever specs it runs as gates
+REVIEW_SKILLS = {"review-pr", "audit-pr", "code-review", "security-review"}
+# the skill's own load message, or the slash command typed alone; a request that merely names the
+# skill's folder (say, to edit it) is not a review
+REVIEW_SKILL = re.compile(r"(^Base directory for this skill:\s*\S*/skills/(review-pr|audit-pr|code-review|security-review)\b|"
+                          r"^\s*/([\w-]+:)?(review-pr|audit-pr|code-review|security-review)\b)", re.I)
 REVIEW_ASK = re.compile(r"\b(review|audit|check (this|the) pr|is .* ready to merge)\b", re.I)
 FIX_ASK = re.compile(r"\b(fix|fixed|fixing|bug|bugs|error|errors|broken|crash|crashes|not working|doesn'?t work|failing|fails|regression|hotfix|issue)\b", re.I)
 BUILD_ASK = re.compile(r"\b(add|build|create|implement|new feature|feature|make it|support)\b", re.I)
@@ -59,13 +89,76 @@ READ_TOOLS = {"Read", "Grep", "Glob", "WebSearch", "WebFetch", "Agent", "Task"}
 
 def _new_counts():
     return {"test": 0, "review": 0, "edit_code": 0, "edit_doc": 0, "read": 0, "ask_test": 0,
-            "ask_review": 0, "ask_fix": 0, "ask_build": 0, "fix_commit": 0}
+            "ask_review": 0, "ask_fix": 0, "ask_build": 0, "fix_commit": 0, "skill_review": 0, "cmd": 0}
+
+
+def _lead_word(piece):
+    """The program a command piece runs, past VAR=x assignments and env/time/nohup/sudo prefixes."""
+    words = piece.split()
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if re.match(r"^[A-Za-z_]\w*=", w) or w in ("time", "nohup", "sudo", "command", "exec"):
+            i += 1
+        elif w == "env":
+            i += 1
+            while i < len(words) and words[i].startswith("-"):
+                i += 2 if words[i] in ("-u", "--unset") else 1
+        else:
+            return os.path.basename(w.lstrip("(!{"))
+    return ""
+
+
+def _runs_tests(cmd):
+    """True when some piece of a shell command runs a test runner (not one that greps or watches for it)."""
+    for piece in PIECE_SPLIT.split(QUOTED.sub('""', cmd)):
+        if _lead_word(piece) not in NOT_A_RUN and TEST_RE.search(piece) and not NOT_A_RUN_ARGS.search(piece):
+            return True
+    return False
+
+
+def _shell_edit(cmd):
+    """'code', 'doc' or None: which kind of file a shell command writes. Only the write's own target
+    counts; a target in /tmp, a scratchpad, /dev or behind a variable this command doesn't set is skipped."""
+    if not SHELL_EDIT.search(cmd):
+        return None
+    sv = {m.group(1): m.group(2).strip("\"'") for m in SHELL_VAR.finditer(cmd)}
+    expand = lambda t: re.sub(r"\$\{?(\w+)\}?", lambda m: sv.get(m.group(1), m.group(0)), t)
+    targets = []                                        # (path, counts when its type is unknown)
+    bare = QUOTED.sub('""', cmd)                        # a ">" inside quotes is text, not a redirect
+    targets += [(m.group(1), False) for m in REDIRECT.finditer(bare)]
+    targets += [(m.group(1), False) for m in TEE.finditer(bare)]
+    targets += [(m.group(2) or m.group(4), False) for m in PY_WRITE.finditer(cmd)]
+    for m in INPLACE.finditer(cmd):                     # sed -i / perl -pi: the files it is given
+        args = QUOTED.sub("", m.group(0))
+        found = [f.group(0) for f in FILE_TOKEN.finditer(args)]
+        targets += [(f, True) for f in found] or [("", True)]
+    if re.search(r"\bgit apply\b|\bpatch\s+-p", bare):
+        targets.append(("", True))
+    kinds = set()
+    for path, unknown_counts in targets:
+        path = expand(path)
+        if "$" in path or "`" in path or (path and SCRATCH.search(path)):
+            continue
+        ext = os.path.splitext(path)[1].lower()
+        if ext[1:] in CODE_EXT:
+            kinds.add("code")
+        elif ext in DOC_EXT:
+            kinds.add("doc")
+        elif unknown_counts:
+            kinds.add("code")
+    return "code" if "code" in kinds else "doc" if kinds else None
 
 
 def _decide(n):
     edits = n["edit_code"] + n["edit_doc"]
-    # testing only when running tests is what the work mostly WAS, not a check after building
-    if n["test"] >= 2 and n["test"] >= 2 * max(1, n["edit_code"]) or (n["ask_test"] and n["test"] >= 1 and not n["edit_code"]):
+    if n["skill_review"]:
+        return "review"
+    # testing only when running tests is what the work mostly WAS, not a check after building: a
+    # landing or merge that runs 16 specs among 255 commands is not a test session
+    mostly_tests = n["test"] >= 0.25 * n["cmd"]
+    if mostly_tests and (n["test"] >= 2 and n["test"] >= 2 * max(1, n["edit_code"])
+                         or (n["ask_test"] and n["test"] >= 1 and not n["edit_code"])):
         return "testing"
     if (n["review"] >= 2 or n["ask_review"]) and n["edit_code"] <= max(1, n["review"] // 3):
         return "review"
@@ -75,7 +168,7 @@ def _decide(n):
         if n["fix_commit"] or n["ask_fix"] > n["ask_build"]:
             return "fix"
         return "development"
-    if n["ask_test"] and n["test"]:
+    if n["ask_test"] and n["test"] and mostly_tests:
         return "testing"
     if n["read"] or n["review"]:
         return "research"
@@ -403,9 +496,18 @@ def _scan(o, n, depth):
             n["read"] += 1
         else:
             cmd = _cmd_text(inp)
+            if cmd:
+                n["cmd"] += 1
+            if name == "Skill" and isinstance(inp, dict) and \
+                    str(inp.get("skill") or "").split(":")[-1].lower() in REVIEW_SKILLS:
+                n["skill_review"] += 1
             if "apply_patch" in cmd or "*** Begin Patch" in str(inp):
                 n["edit_doc" if re.search(r"\.(md|mdx|txt)\b", str(inp)) and not re.search(r"\.(py|ts|tsx|js|go|rs|java|rb|php|sql)\b", str(inp)) else "edit_code"] += 1
-            if TEST_RE.search(cmd):
+            else:
+                kind = _shell_edit(cmd) if cmd else None
+                if kind:
+                    n["edit_doc" if kind == "doc" else "edit_code"] += 1
+            if _runs_tests(cmd):
                 n["test"] += 1
             if REVIEW_RE.search(cmd):
                 n["review"] += 1
@@ -416,6 +518,8 @@ def _scan(o, n, depth):
         c = o.get("content", o.get("message", ""))
         txt = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c if isinstance(x, dict)) if isinstance(c, list) else ""
         if txt and not txt.lstrip().startswith("<"):
+            if REVIEW_SKILL.search(txt):
+                n["skill_review"] += 1
             if TEST_ASK.search(txt):
                 n["ask_test"] += 1
             if REVIEW_ASK.search(txt):
